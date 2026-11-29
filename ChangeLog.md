@@ -2,7 +2,7 @@
 
 All notable user-facing changes to Swival.
 
-## 1,9,7
+## 1.9.7
 
 - Swival can now act as an interactive ACP client with `--acp-agent CMD` (for example `swival --acp-agent "agy acp"` to use a Google AI Pro/Ultra plan with Swival, or another `swival --acp` instance).
   ACP agents can be saved as regular named profiles (`acp_agent`, `acp_mode`), and support (automatic) model switching.
