@@ -386,9 +386,13 @@ See [A2A](a2a.md) for full server documentation.
 
 ### ACP Flags
 
-`--acp` speaks the Agent Client Protocol on stdio, for editor integration (Zed, agent-client-protocol.nvim, and others). Incompatible with `--serve`, `--repl`, and a positional task. See [ACP](acp.md).
+`--acp` speaks the Agent Client Protocol on stdio as a server, for editor integration (Zed, agent-client-protocol.nvim, and others). Incompatible with `--serve`, `--repl`, `--acp-agent`, and a positional task. See [ACP](acp.md).
 
-`--acp-log PATH` logs the JSON-RPC traffic and diagnostics to `PATH`. Only used with `--acp`.
+`--acp-agent CMD` connects Swival as an interactive ACP client to an external ACP agent (for example `--acp-agent "agy acp"`). Requires an interactive terminal on standard input and standard error (standard output may still be redirected). Can be saved as `acp_agent` in a `[profiles.*]` section. Incompatible with `--acp`, `--serve`, and flags that only apply to Swival's own agent loop (`--files`, `--commands`, `--yolo`, `--sandbox`, `--reviewer`, `--report`, `--provider`, and similar).
+
+`--acp-mode MODE` sets the initial ACP session mode when using `--acp-agent` (for example `default`, `accept-edits`, `auto`, `plan`). Also available as `acp_mode` in a `[profiles.*]` section.
+
+`--acp-log PATH` logs protocol traffic and diagnostics to `PATH`. Used with `--acp` or `--acp-agent`.
 
 ### Output And Reporting Flags
 

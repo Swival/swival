@@ -278,6 +278,26 @@ swival &quot;Hello world&quot; --provider google --model gemini-3.8-flash
 </code></pre>
 <p>Swival routes this through Google's OpenAI-compatible endpoint and will try to auto-detect the context window when <code>--max-context-tokens</code> is not set.</p>
 <p>For a deeper look at Google-specific options, see <a href="providers.html">Providers</a>.</p>
+<h2 id="running-with-google-ai-pro-google-ai-ultra">Running with Google AI Pro / Google AI Ultra</h2>
+<p>If you have a Google AI Pro or Google AI Ultra subscription, there are two ways to use it with Swival:</p>
+<h3 id="1-via-antigravitys-official-acp-server-agy-acp">1. Via Antigravity's official ACP server (<code>agy acp</code>)</h3>
+<p>To use Antigravity directly from Swival, install the Antigravity CLI (<code>agy</code>), sign in once with <code>agy acp --login</code> (or <code>agy</code>), and connect Swival as an interactive ACP client:</p>
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot;
+</code></pre>
+<p>You can also save it as a profile in <code>~/.config/swival/config.toml</code>:</p>
+<pre><code class="language-toml">[profiles.agy]
+acp_agent = &quot;agy acp&quot;
+model = &quot;gemini-4-neon&quot;
+reasoning_effort = &quot;high&quot;
+acp_mode = &quot;default&quot;
+</code></pre>
+<p>Then start it with <code>swival --profile agy</code>. Inside the REPL, use <code>/model</code>, <code>/mode</code>, and <code>/effort</code> to switch settings mid-session. Swival acts as an interactive terminal client while the unmodified <code>agy acp</code> binary owns the agent loop, tools, and Google sign-in. See the <a href="https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2">Google AI Developers Forum thread on official Antigravity ACP clients</a> for Terms of Service discussion. The external agent's own permission model applies here (Swival's <code>--files</code>, <code>--commands</code>, <code>--yolo</code>, and <code>--sandbox</code> flags are rejected). See <a href="acp.html">ACP</a> for details.</p>
+<h3 id="2-via-your-included-monthly-google-cloud-credits">2. Via your included monthly Google Cloud credits</h3>
+<p>If you want Gemini to drive Swival's own agent loop, tools, skills, and compaction, claim the monthly Google Cloud credits included with your Google AI Pro / Ultra plan in <a href="https://aistudio.google.com/">Google AI Studio</a> (via the Google Developer Program) and use an API key with <code>--provider google</code>, or Google Cloud credentials with <code>--provider geap</code>:</p>
+<pre><code class="language-sh">export GEMINI_API_KEY=...
+swival &quot;Hello world&quot; --provider google --model gemini-3.8-flash
+</code></pre>
+<p>This draws from your metered monthly credits rather than Antigravity's flat quota. See <a href="providers.html#google-gemini-api">Providers</a> for more options.</p>
 <h2 id="running-with-geap-gemini-enterprise-agent-platform-vertex-ai">Running with GEAP (Gemini Enterprise Agent Platform / Vertex AI)</h2>
 <p>For Google Cloud enterprise setups, the <code>geap</code> provider routes through Vertex AI using Application Default Credentials. No API key is needed. <code>--provider vertexai</code> is accepted as an alias.</p>
 <p><code>--model</code>, <code>--gcp-project</code>, and <code>--location</code> are required. <code>--gcp-project</code> can also come from <code>GOOGLE_CLOUD_PROJECT</code>.</p>
@@ -319,7 +339,7 @@ swival &quot;Hello world&quot; --provider bedrock --model global.anthropic.claud
 <h2 id="where-to-go-next">Where To Go Next</h2>
 <p>If you want the full command surface and mode behavior, continue with <a href="usage.html">Usage</a>. If you want a deeper look at built-in capabilities, read <a href="tools.html">Tools</a>. If you need to understand trust boundaries before enabling stronger actions, read <a href="safety-and-sandboxing.html">Safety and Sandboxing</a>.</p>
 <p>If you want to understand how Swival fits large tasks into small context windows, read <a href="context-management.html">Context Management</a>. If you want to connect external tool servers via MCP, see <a href="mcp.html">MCP</a>. If you want to browse the web, see <a href="web-browsing.html">Web Browsing</a>.</p>
-<p>If you want to connect to remote agents via the A2A protocol, or expose Swival as an A2A server, see <a href="a2a.html">A2A</a>. If you want to drive Swival from an ACP-aware editor such as Zed or the <code>agent-client-protocol.nvim</code> plugin, see <a href="acp.html">ACP</a>.</p>
+<p>If you want to connect to remote agents via the A2A protocol, or expose Swival as an A2A server, see <a href="a2a.html">A2A</a>. If you want to drive Swival from an ACP-aware editor such as Zed or <code>agent-client-protocol.nvim</code>, or connect Swival as an ACP client to an external agent like <code>agy acp</code>, see <a href="acp.html">ACP</a>.</p>
 <p>If you want the operating system to enforce what the agent can touch, with optional rollback, read <a href="nono.html">Using Swival with nono</a>.
 If you want to run a staged security audit over your codebase, see <a href="audit.html">Security Audit</a>.</p>
             <nav class="page-nav" aria-label="Page navigation"><span class="nav-prev nav-empty" aria-hidden="true"></span><a class="nav-next" href="usage.html"><span class="nav-label">Next &rarr;</span><span class="nav-title">Usage</span></a></nav>

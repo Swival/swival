@@ -246,7 +246,7 @@ with Session(
 </tr>
 <tr>
 <td><code>SWIVAL_OUTCOME</code></td>
-<td>Outcome: <code>success</code>, <code>exhausted</code>, <code>interrupted</code>, <code>error</code></td>
+<td>Outcome: <code>success</code>, <code>exhausted</code>, <code>interrupted</code>, <code>error</code>, <code>stopped</code></td>
 <td>exit, task_done</td>
 </tr>
 <tr>
@@ -283,7 +283,10 @@ with Session(
 <p>Pass <code>--no-lifecycle</code> to disable hooks entirely. This is useful for nested invocations, CI jobs, or debugging.</p>
 <h2 id="task-notifications">Task Notifications</h2>
 <p>In the REPL, Swival runs the hook with the <code>task_done</code> event each time a task finishes. A task is a plain prompt, a custom <code>!command</code>, or one of these commands: <code>/goal</code>, <code>/continue</code>, <code>/simplify</code>, <code>/learn</code>, <code>/audit</code>, <code>/init</code> and <code>/btw</code>. Each <code>/loop</code> iteration is a task too. All other commands, such as <code>/help</code> or <code>/goal pause</code>, are not tasks.</p>
-<p>The hook runs after Swival prints the answer. <code>SWIVAL_COMMAND</code> holds the command that started the task, such as <code>/goal</code> or <code>!deploy</code>. It is empty for a plain prompt, and it is <code>/loop</code> for a loop iteration. <code>SWIVAL_OUTCOME</code> tells you how the task ended: <code>success</code>, <code>exhausted</code>, <code>interrupted</code> or <code>error</code>.</p>
+<p>The hook runs after Swival prints the answer.
+<code>SWIVAL_COMMAND</code> holds the command that started the task, such as <code>/goal</code> or <code>!deploy</code>.
+It is empty for a plain prompt, and it is <code>/loop</code> for a loop iteration.
+<code>SWIVAL_OUTCOME</code> tells you how the task ended: <code>success</code>, <code>exhausted</code>, <code>interrupted</code>, <code>error</code>, or <code>stopped</code> when Alt+Enter cut it short to run a correction.</p>
 <p>This script speaks when any task ends:</p>
 <pre><code class="language-sh">#!/bin/sh
 [ &quot;$1&quot; = &quot;task_done&quot; ] || exit 0

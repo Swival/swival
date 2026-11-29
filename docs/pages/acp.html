@@ -101,7 +101,55 @@
         </aside>
         <article class="docs-content">
             <h1 id="acp">ACP</h1>
-<p>Swival speaks the <a href="https://agentclientprotocol.com">Agent Client Protocol</a> on <code>stdio</code>, so editors that act as ACP clients (Zed, the <code>agent-client-protocol.nvim</code> plugin, and similar) can drive a swival agent the same way they drive Claude Code, Gemini CLI, or codex.</p>
+<p>Swival speaks the <a href="https://agentclientprotocol.com">Agent Client Protocol</a> on <code>stdio</code> in both directions:</p>
+<ul>
+<li>ACP server (<code>--acp</code>): editors that act as ACP clients (Zed, <code>agent-client-protocol.nvim</code>, and similar) can drive a Swival agent the same way they drive Claude Code, Gemini CLI, or Codex.</li>
+<li>ACP client (<code>--acp-agent CMD</code>): Swival acts as an interactive terminal client for any external ACP agent, such as Google Antigravity (<code>agy acp</code>) or another Swival instance (<code>swival --acp</code>).</li>
+</ul>
+<h2 id="acp-client-acp-agent">ACP Client (<code>--acp-agent</code>)</h2>
+<p>Pass <code>--acp-agent CMD</code> to launch an unmodified ACP agent in a persistent interactive session, stream its responses and tool activity into Swival's REPL, and answer tool permission prompts directly in your terminal:</p>
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot;
+</code></pre>
+<p>Such usage is explicitly allowed by Google, see the <a href="https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2">Google AI Developers Forum thread on official Antigravity ACP clients</a>.</p>
+<p>You can also send a single initial prompt from an interactive terminal and redirect standard output to a file or pipe:</p>
+<p>Swival requires an interactive terminal on standard input and standard error in ACP client mode so a human is always present to review permission prompts.</p>
+<p>Pass <code>--model</code>, <code>--reasoning-effort</code>, or <code>--acp-mode</code> to choose the agent's initial model, thinking level, or mode when supported by the agent:</p>
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot; --model gemini-4-neon --reasoning-effort high --acp-mode default
+</code></pre>
+<p>If an explicit model, mode, or thinking level is rejected by the agent, Swival exits with an error instead of falling back to a default.</p>
+<h3 id="permissions-and-incompatible-flags">Permissions and incompatible flags</h3>
+<p>In ACP client mode, the external agent runs its own agent loop, tools, and permission policy. Swival's own access, sandbox, review, and provider flags (<code>--files</code>, <code>--commands</code>, <code>--yolo</code>, <code>--sandbox</code>, <code>--reviewer</code>, <code>--self-review</code>, <code>--report</code>, <code>--provider</code>, and similar) do not apply and are rejected if passed alongside <code>--acp-agent</code>.</p>
+<h3 id="saving-an-acp-profile">Saving an ACP profile</h3>
+<p>Store an ACP agent as a named profile in <code>~/.config/swival/config.toml</code> or <code>swival.toml</code>:</p>
+<pre><code class="language-toml">[profiles.agy]
+acp_agent = &quot;agy acp&quot;
+model = &quot;gemini-4-neon&quot;
+reasoning_effort = &quot;high&quot;
+acp_mode = &quot;default&quot;
+</code></pre>
+<p>Then start it with:</p>
+<pre><code class="language-sh">swival --profile agy
+</code></pre>
+<p>An ACP profile can only set <code>acp_agent</code>, <code>acp_mode</code>, <code>model</code>, <code>reasoning_effort</code>, <code>show_thinking</code> and <code>description</code>.
+The top-level <code>model</code> and <code>reasoning_effort</code> from your config are not used, since they are meant for Swival's own LLM.</p>
+<p><code>acp_agent</code> and <code>acp_mode</code> only work inside a profile, and <code>active_profile</code> can't point to an ACP profile, so normal <code>swival</code> runs and editor integrations (<code>swival --acp</code>) stay unaffected.</p>
+<h3 id="interactive-commands">Interactive commands</h3>
+<p>In ACP client REPL mode, Swival provides local session commands and forwards any other <code>/command</code> directly to the agent:</p>
+<ul>
+<li><code>/model [id]</code>: list available models or switch the active model</li>
+<li><code>/mode [id]</code>: list available modes or switch the active mode</li>
+<li><code>/effort [level]</code>: list or switch the thinking level when the agent exposes one</li>
+<li><code>/config [id value]</code>: inspect or update session options exposed by the agent</li>
+<li><code>/new</code>: start a fresh session (or restart the agent if it exited)</li>
+<li><code>/status</code>: display agent info, session ID, model, mode, and context usage</li>
+<li><code>/help</code>: list local and agent commands</li>
+<li><code>/exit</code>, <code>/quit</code>: close the session and exit</li>
+</ul>
+<p>Press <code>Ctrl-C</code> during a turn (or at a permission prompt) to cancel the current turn without closing the session. At a permission prompt, pressing <code>Enter</code> or <code>n</code> declines that single tool request while letting the turn continue.</p>
+<p>To capture the protocol traffic and diagnostics for debugging, add <code>--acp-log</code>:</p>
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot; --acp-log /tmp/swival-acp-client.log
+</code></pre>
+<h2 id="acp-server-acp">ACP Server (<code>--acp</code>)</h2>
 <p>The editor is the client; swival is the agent. Pass <code>--acp</code> and swival reads newline-delimited JSON-RPC 2.0 requests on stdin and writes responses and notifications on stdout. Nothing else gets written to stdout, ever, so the JSON-RPC framing stays intact.</p>
 <h2 id="quick-start">Quick start</h2>
 <p>Launch swival in ACP mode:</p>

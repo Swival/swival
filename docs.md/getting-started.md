@@ -203,6 +203,41 @@ Swival routes this through Google's OpenAI-compatible endpoint and will try to a
 
 For a deeper look at Google-specific options, see [Providers](providers.md).
 
+## Running with Google AI Pro / Google AI Ultra
+
+If you have a Google AI Pro or Google AI Ultra subscription, there are two ways to use it with Swival:
+
+### 1. Via Antigravity's official ACP server (`agy acp`)
+
+To use Antigravity directly from Swival, install the Antigravity CLI (`agy`), sign in once with `agy acp --login` (or `agy`), and connect Swival as an interactive ACP client:
+
+```sh
+swival --acp-agent "agy acp"
+```
+
+You can also save it as a profile in `~/.config/swival/config.toml`:
+
+```toml
+[profiles.agy]
+acp_agent = "agy acp"
+model = "gemini-4-neon"
+reasoning_effort = "high"
+acp_mode = "default"
+```
+
+Then start it with `swival --profile agy`. Inside the REPL, use `/model`, `/mode`, and `/effort` to switch settings mid-session. Swival acts as an interactive terminal client while the unmodified `agy acp` binary owns the agent loop, tools, and Google sign-in. See the [Google AI Developers Forum thread on official Antigravity ACP clients](https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2) for Terms of Service discussion. The external agent's own permission model applies here (Swival's `--files`, `--commands`, `--yolo`, and `--sandbox` flags are rejected). See [ACP](acp.md) for details.
+
+### 2. Via your included monthly Google Cloud credits
+
+If you want Gemini to drive Swival's own agent loop, tools, skills, and compaction, claim the monthly Google Cloud credits included with your Google AI Pro / Ultra plan in [Google AI Studio](https://aistudio.google.com/) (via the Google Developer Program) and use an API key with `--provider google`, or Google Cloud credentials with `--provider geap`:
+
+```sh
+export GEMINI_API_KEY=...
+swival "Hello world" --provider google --model gemini-3.8-flash
+```
+
+This draws from your metered monthly credits rather than Antigravity's flat quota. See [Providers](providers.md#google-gemini-api) for more options.
+
 ## Running with GEAP (Gemini Enterprise Agent Platform / Vertex AI)
 
 For Google Cloud enterprise setups, the `geap` provider routes through Vertex AI using Application Default Credentials. No API key is needed. `--provider vertexai` is accepted as an alias.
@@ -276,7 +311,7 @@ If you want the full command surface and mode behavior, continue with [Usage](us
 
 If you want to understand how Swival fits large tasks into small context windows, read [Context Management](context-management.md). If you want to connect external tool servers via MCP, see [MCP](mcp.md). If you want to browse the web, see [Web Browsing](web-browsing.md).
 
-If you want to connect to remote agents via the A2A protocol, or expose Swival as an A2A server, see [A2A](a2a.md). If you want to drive Swival from an ACP-aware editor such as Zed or the `agent-client-protocol.nvim` plugin, see [ACP](acp.md).
+If you want to connect to remote agents via the A2A protocol, or expose Swival as an A2A server, see [A2A](a2a.md). If you want to drive Swival from an ACP-aware editor such as Zed or `agent-client-protocol.nvim`, or connect Swival as an ACP client to an external agent like `agy acp`, see [ACP](acp.md).
 
 If you want the operating system to enforce what the agent can touch, with optional rollback, read [Using Swival with nono](nono.md).
 If you want to run a staged security audit over your codebase, see [Security Audit](audit.md).
