@@ -7986,11 +7986,25 @@ def build_parser():
         help="Speak the Agent Client Protocol on stdio (for editor integration: Zed, agent-client-protocol.nvim, etc.).",
     )
     server_group.add_argument(
+        "--acp-agent",
+        type=str,
+        default=None,
+        metavar="CMD",
+        help="Connect Swival as an interactive ACP client to an external ACP agent command (e.g. 'agy acp').",
+    )
+    server_group.add_argument(
+        "--acp-mode",
+        type=str,
+        default=None,
+        metavar="MODE",
+        help="Initial ACP session mode when using --acp-agent (e.g. default, accept-edits, auto, plan).",
+    )
+    server_group.add_argument(
         "--acp-log",
         type=str,
         default=None,
         metavar="PATH",
-        help="Log JSON-RPC traffic and diagnostics to PATH. Only used with --acp.",
+        help="Log JSON-RPC traffic and diagnostics to PATH (used with --acp or --acp-agent).",
     )
     review_group.add_argument(
         "--verify",
@@ -8146,9 +8160,17 @@ def _format_profile_line(
     active_source: str = "",
     candidate: bool = False,
 ) -> str:
-    provider = body.get("provider", "?")
-    model = body.get("model", "(auto)")
+    if "acp_agent" in body:
+        provider = "acp"
+        model = body.get("model", "(agent default)")
+    else:
+        provider = body.get("provider", "?")
+        model = body.get("model", "(auto)")
     extras = []
+    if "acp_agent" in body:
+        extras.append(f"agent={body['acp_agent']}")
+    if "acp_mode" in body:
+        extras.append(f"mode={body['acp_mode']}")
     if "base_url" in body:
         extras.append(f"base={body['base_url']}")
     if "reasoning_effort" in body:
@@ -8182,9 +8204,10 @@ def _routing_marks(profiles: dict, allowlist) -> set:
     return set(routing_candidates(profiles, {}, allowlist=allowlist))
 
 
-def _handle_list_profiles(config: dict, args) -> None:
+def _handle_list_profiles(config: dict, args, acp_profiles: dict | None = None) -> None:
     """Print available profiles and exit."""
-    profiles = config.get("profiles", {})
+    llm_profiles = config.get("profiles", {})
+    profiles = {**llm_profiles, **(acp_profiles or {})}
     cli_profile = getattr(args, "profile", None)
     cfg_active = config.get("active_profile")
 
@@ -8208,7 +8231,7 @@ def _handle_list_profiles(config: dict, args) -> None:
         routing_on = config.get("model_routing", False)
     marks = set()
     if routing_on:
-        marks = _routing_marks(profiles, config.get("routing_profiles"))
+        marks = _routing_marks(llm_profiles, config.get("routing_profiles"))
     for name in sorted(profiles):
         print(
             _format_profile_line(
@@ -8219,6 +8242,88 @@ def _handle_list_profiles(config: dict, args) -> None:
                 candidate=name in marks,
             )
         )
+
+
+# Flags that still mean something when Swival is only the terminal for an external ACP agent.
+_ACP_CLIENT_DESTS = frozenset(
+    {
+        "acp_agent",
+        "acp_mode",
+        "acp_log",
+        "model",
+        "reasoning_effort",
+        "profile",
+        "repl",
+        "quiet",
+        "show_thinking",
+        "base_dir",
+        "color",
+        "no_color",
+    }
+)
+
+
+def _run_acp_client_mode(
+    parser, args, file_config: dict, acp_profiles: dict, base_dir: Path
+) -> int:
+    """Run Swival as the terminal for an external ACP agent.
+
+    This happens before any LLM setup, because none of it applies: the agent brings its own loop, tools and permissions.
+    """
+    from .config import apply_config_to_args
+
+    typed = [
+        next((s for s in a.option_strings if s.startswith("--")), a.option_strings[0])
+        for a in parser._actions
+        if a.option_strings
+        and a.dest not in _ACP_CLIENT_DESTS
+        and getattr(args, a.dest, a.default) != a.default
+    ]
+    if typed:
+        parser.error(
+            f"{', '.join(typed)} can't be used with an ACP agent, "
+            "which runs its own loop, tools and permissions"
+        )
+    if args.acp_agent is not None and not args.acp_agent.strip():
+        parser.error('--acp-agent needs a command, for example --acp-agent "agy acp"')
+    if args.acp_mode is not None and not args.acp_mode.strip():
+        parser.error("--acp-mode needs a mode name, for example --acp-mode plan")
+    if args.profile is not None and args.profile not in acp_profiles:
+        parser.error(
+            f"--profile {args.profile} is not an ACP profile, "
+            "so it can't be combined with --acp-agent"
+        )
+    if file_config.get("sandbox") == "nono":
+        parser.error(
+            'sandbox = "nono" from your config can\'t be applied to an external ACP agent'
+        )
+
+    # Top-level model settings belong to the LLM, so only the command line and the ACP profile pick them here.
+    profile = acp_profiles.get(args.profile, {})
+    model = args.model if args.model is not _UNSET else profile.get("model")
+    effort = args.reasoning_effort
+    if effort is _UNSET:
+        effort = profile.get("reasoning_effort")
+    if "show_thinking" in profile:
+        file_config["show_thinking"] = profile["show_thinking"]
+    apply_config_to_args(args, file_config)
+    args.verbose = not args.quiet
+    fmt.init(color=args.color, no_color=args.no_color)
+
+    from .acp_client import run_acp_client
+
+    return run_acp_client(
+        command=args.acp_agent or profile["acp_agent"],
+        base_dir=base_dir,
+        question=args.question,
+        force_repl=bool(args.repl),
+        model=model,
+        mode=args.acp_mode or profile.get("acp_mode"),
+        reasoning_effort=effort,
+        log_path=args.acp_log,
+        verbose=args.verbose,
+        show_thinking=args.show_thinking,
+    )
 
 
 def _exit_outcome(exc: SystemExit) -> tuple[str, int]:
@@ -8290,6 +8395,10 @@ def main():
             file_config = load_config(base_dir)
         except _ConfigError as e:
             parser.error(str(e))
+        if getattr(args, "acp_agent", None) is not None or getattr(
+            args, "profile", None
+        ) in file_config.get("acp_profiles", {}):
+            parser.error("--reviewer-mode can't be used with an ACP agent")
         try:
             resolve_profile_config(args, file_config)
         except _ConfigError as e:
@@ -8322,6 +8431,18 @@ def main():
     except _ConfigError as e:
         parser.error(str(e))
 
+    acp_profiles = file_config.pop("acp_profiles", {})
+    wants_acp = (
+        getattr(args, "acp_agent", None) is not None
+        or getattr(args, "profile", None) in acp_profiles
+    )
+    if wants_acp and not getattr(args, "list_profiles", False):
+        sys.exit(
+            _run_acp_client_mode(parser, args, file_config, acp_profiles, base_dir)
+        )
+    if getattr(args, "acp_mode", None) is not None:
+        parser.error("--acp-mode only works with --acp-agent or an ACP profile")
+
     # First-run onboarding: offer interactive setup if no config exists
     if _should_try_onboarding(args, base_dir):
         from .onboarding import run_onboarding
@@ -8336,7 +8457,7 @@ def main():
 
     # Handle --list-profiles before profile resolution
     if getattr(args, "list_profiles", False):
-        _handle_list_profiles(file_config, args)
+        _handle_list_profiles(file_config, args, acp_profiles)
         sys.exit(0)
 
     # Stash profiles before resolve_profile_config pops them
