@@ -1,5 +1,3 @@
-"""Tests for swival.acp_types: constants, helpers, encode/decode."""
-
 import json
 
 import pytest
@@ -23,11 +21,14 @@ from swival.acp_types import (
     UPDATE_TOOL_CALL_UPDATE,
     UnsupportedContentBlockError,
     decode_message,
+    decode_wire_message,
     encode_message,
     extract_prompt_text,
+    extract_update_text,
     initialize_response,
     make_error,
     make_notification,
+    make_request,
     make_result,
     session_update_payload,
     text_chunk_update,
@@ -87,7 +88,6 @@ class TestEncodeDecode:
         }
         line = encode_message(msg)
         assert line.endswith(b"\n")
-        # No embedded newlines in the JSON portion
         assert line.count(b"\n") == 1
         decoded = decode_message(line)
         assert decoded.method == METHOD_INITIALIZE
@@ -282,7 +282,6 @@ class TestExtractPromptText:
         ]
         result = extract_prompt_text(prompt)
         assert "a.txt" in result and "b.txt" in result
-        assert result  # non-empty: server should accept this prompt
 
     def test_image_block_rejected(self):
         prompt = [{"type": "image", "data": "base64...", "mimeType": "image/png"}]
@@ -309,3 +308,41 @@ class TestExtractPromptText:
 
     def test_string_passthrough(self):
         assert extract_prompt_text("plain") == "plain"
+
+
+class TestClientWireHelpers:
+    def test_make_request_with_and_without_params(self):
+        req = make_request(1, "initialize", {"protocolVersion": 1})
+        assert req == {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": 1},
+        }
+        req_no_params = make_request(2, "ping")
+        assert req_no_params == {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+
+    @pytest.mark.parametrize(
+        "line",
+        ['{"jsonrpc":"2.0","id":1}', '{"jsonrpc":"2.0","id":1,"error":"bad"}'],
+    )
+    def test_decode_wire_message_rejects_invalid_shape(self, line):
+        with pytest.raises(ValueError):
+            decode_wire_message(line)
+
+    @pytest.mark.parametrize(
+        "content, text",
+        [
+            ({"type": "text", "text": "hello"}, "hello"),
+            (
+                [
+                    {"type": "content", "content": {"type": "text", "text": "line 1"}},
+                    {"type": "diff", "path": "foo.py"},
+                ],
+                "line 1\n[diff: foo.py]",
+            ),
+            (None, ""),
+        ],
+    )
+    def test_extract_update_text(self, content, text):
+        assert extract_update_text(content) == text

@@ -41,6 +41,7 @@ from .acp_types import (
     UnsupportedContentBlockError,
     acp_command_descriptors,
     available_commands_update,
+    LINE_LIMIT,
     METHOD_AUTHENTICATE,
     METHOD_INITIALIZE,
     METHOD_SESSION_CANCEL,
@@ -78,7 +79,6 @@ from .session import Session
 logger = logging.getLogger(__name__)
 
 
-_LINE_LIMIT = 16 * 1024 * 1024  # 16 MB single-message ceiling
 _TOOL_OUTPUT_PREVIEW = 4096
 
 
@@ -147,7 +147,7 @@ class AcpServer:
         self._stdout_lock = asyncio.Lock()
         self._stdout = sys.stdout.buffer
 
-        reader = asyncio.StreamReader(limit=_LINE_LIMIT)
+        reader = asyncio.StreamReader(limit=LINE_LIMIT)
         protocol = asyncio.StreamReaderProtocol(reader)
         await self._loop.connect_read_pipe(lambda: protocol, sys.stdin)
 

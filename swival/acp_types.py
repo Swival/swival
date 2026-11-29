@@ -1,10 +1,8 @@
-"""ACP (Agent Client Protocol) wire types and constants.
+"""Constants and wire helpers for ACP, the Agent Client Protocol.
 
-The wire format is JSON-RPC 2.0 over stdio with newline-delimited JSON: each
-message is a single JSON object terminated by '\n'. No Content-Length header.
-
-This module owns the constants and small encode/decode helpers; the protocol
-state machine lives in acp_server.py. Spec: https://agentclientprotocol.com.
+ACP is JSON-RPC 2.0 over stdio, one JSON object per line, with no Content-Length header.
+The server side lives in acp_server.py and the client side in acp_client.py.
+Spec: https://agentclientprotocol.com
 """
 
 from __future__ import annotations
@@ -16,14 +14,21 @@ from typing import Any
 
 PROTOCOL_VERSION = 1
 
+# Longest message line either side will read.
+LINE_LIMIT = 16 * 1024 * 1024
+
 
 METHOD_INITIALIZE = "initialize"
 METHOD_AUTHENTICATE = "authenticate"
 METHOD_SESSION_NEW = "session/new"
 METHOD_SESSION_LOAD = "session/load"
+METHOD_SESSION_CLOSE = "session/close"
 METHOD_SESSION_PROMPT = "session/prompt"
 METHOD_SESSION_CANCEL = "session/cancel"
 METHOD_SESSION_UPDATE = "session/update"
+METHOD_SESSION_SET_MODEL = "session/set_model"
+METHOD_SESSION_SET_MODE = "session/set_mode"
+METHOD_SESSION_SET_CONFIG_OPTION = "session/set_config_option"
 METHOD_SESSION_REQUEST_PERMISSION = "session/request_permission"
 METHOD_FS_READ_TEXT_FILE = "fs/read_text_file"
 METHOD_FS_WRITE_TEXT_FILE = "fs/write_text_file"
@@ -43,6 +48,15 @@ UPDATE_TOOL_CALL_UPDATE = "tool_call_update"
 UPDATE_PLAN = "plan"
 UPDATE_USER_MESSAGE_CHUNK = "user_message_chunk"
 UPDATE_AVAILABLE_COMMANDS = "available_commands_update"
+UPDATE_CONFIG_OPTION = "config_option_update"
+UPDATE_CURRENT_MODE = "current_mode_update"
+UPDATE_USAGE = "usage_update"
+
+
+PERM_ALLOW_ONCE = "allow_once"
+PERM_ALLOW_ALWAYS = "allow_always"
+PERM_REJECT_ONCE = "reject_once"
+PERM_REJECT_ALWAYS = "reject_always"
 
 
 TOOL_STATUS_PENDING = "pending"
@@ -93,12 +107,11 @@ _TOOL_NAME_TO_KIND: dict[str, str] = {
 
 
 def tool_kind_for(name: str) -> str:
-    """Map a swival tool name to an ACP tool kind."""
     return _TOOL_NAME_TO_KIND.get(name, TOOL_KIND_OTHER)
 
 
 def tool_title_for(name: str, arguments: Any) -> str:
-    """Human-readable title for a tool call, used in tool_call updates."""
+    """Short title that ACP clients show for a tool call."""
     if not isinstance(arguments, dict):
         return name
     if name in ("read_file", "outline", "view_image"):
@@ -143,7 +156,7 @@ def tool_title_for(name: str, arguments: Any) -> str:
 
 @dataclass
 class JsonRpcRequest:
-    """Decoded JSON-RPC 2.0 request or notification."""
+    """A request, or a notification when it has no id."""
 
     method: str
     params: dict | None = None
@@ -156,8 +169,6 @@ class JsonRpcRequest:
 
 @dataclass
 class JsonRpcResponse:
-    """JSON-RPC 2.0 response (success or error)."""
-
     id: int | str | None
     result: Any = None
     error: dict | None = None
@@ -173,8 +184,6 @@ class JsonRpcResponse:
 
 @dataclass
 class JsonRpcNotification:
-    """JSON-RPC 2.0 notification (no id)."""
-
     method: str
     params: dict = field(default_factory=dict)
 
@@ -187,15 +196,11 @@ class JsonRpcNotification:
 
 
 def encode_message(msg: dict) -> bytes:
-    """Encode a JSON-RPC message as a single newline-terminated line."""
+    """Serialize a message as one compact line, newline included."""
     return (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def decode_message(line: bytes | str) -> JsonRpcRequest:
-    """Decode a single NDJSON line into a JsonRpcRequest.
-
-    Raises json.JSONDecodeError on malformed JSON, ValueError on shape errors.
-    """
+def _parse_frame(line: bytes | str) -> dict:
     if isinstance(line, bytes):
         line = line.decode("utf-8")
     obj = json.loads(line)
@@ -203,6 +208,10 @@ def decode_message(line: bytes | str) -> JsonRpcRequest:
         raise ValueError("JSON-RPC message must be an object")
     if obj.get("jsonrpc") != JSONRPC_VERSION:
         raise ValueError(f"Unsupported jsonrpc version: {obj.get('jsonrpc')!r}")
+    return obj
+
+
+def _parse_request(obj: dict) -> JsonRpcRequest:
     method = obj.get("method")
     if not isinstance(method, str):
         raise ValueError("missing or invalid 'method'")
@@ -212,13 +221,52 @@ def decode_message(line: bytes | str) -> JsonRpcRequest:
     return JsonRpcRequest(method=method, params=params, id=obj.get("id"))
 
 
+def decode_message(line: bytes | str) -> JsonRpcRequest:
+    """Decode a line received by the server, which only expects requests and notifications.
+
+    Raises json.JSONDecodeError on malformed JSON and ValueError on anything else that is wrong.
+    """
+    return _parse_request(_parse_frame(line))
+
+
+def decode_wire_message(line: bytes | str) -> JsonRpcRequest | JsonRpcResponse:
+    """Decode a line received by the client.
+
+    The client gets responses to its own requests, but also requests from the agent (permission prompts) and notifications (session updates).
+    Raises json.JSONDecodeError on malformed JSON and ValueError on anything else that is wrong.
+    """
+    obj = _parse_frame(line)
+    if "method" in obj:
+        return _parse_request(obj)
+    if "result" in obj or "error" in obj:
+        error = obj.get("error")
+        if error is not None and not isinstance(error, dict):
+            raise ValueError("'error' must be an object if present")
+        return JsonRpcResponse(id=obj.get("id"), result=obj.get("result"), error=error)
+    raise ValueError("JSON-RPC message must contain 'method', 'result', or 'error'")
+
+
+def make_request(
+    request_id: int | str,
+    method: str,
+    params: dict | None = None,
+) -> dict:
+    out: dict[str, Any] = {
+        "jsonrpc": JSONRPC_VERSION,
+        "id": request_id,
+        "method": method,
+    }
+    if params is not None:
+        out["params"] = params
+    return out
+
+
 def make_error(
     request_id: int | str | None,
     code: int,
     message: str,
     data: Any = None,
 ) -> dict:
-    """Build a JSON-RPC error response object."""
     err: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
         err["data"] = data
@@ -226,23 +274,53 @@ def make_error(
 
 
 def make_result(request_id: int | str | None, result: Any) -> dict:
-    """Build a JSON-RPC success response object."""
     return JsonRpcResponse(id=request_id, result=result).to_wire()
 
 
 def make_notification(method: str, params: dict) -> dict:
-    """Build a JSON-RPC notification object."""
     return JsonRpcNotification(method=method, params=params).to_wire()
 
 
-def initialize_response(*, protocol_version: int = PROTOCOL_VERSION) -> dict:
-    """Build the initialize response payload (the result field of the RPC).
+def permission_selected_result(option_id: str) -> dict:
+    return {"outcome": {"outcome": "selected", "optionId": option_id}}
 
-    v1 advertises:
-      - loadSession: false (no session resume yet)
-      - promptCapabilities: text and resource_link only
-      - mcpCapabilities: empty (clients shouldn't push MCP servers)
-      - authMethods: [] (provider auth lives in swival config)
+
+def permission_cancelled_result() -> dict:
+    return {"outcome": {"outcome": "cancelled"}}
+
+
+def extract_update_text(content: Any) -> str:
+    """Plain text of an update's content.
+
+    Message and thought chunks carry a single text block, while tool call updates carry a list of wrapped blocks, diffs and terminals.
+    Diffs and terminals become short placeholders.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        ctype = content.get("type")
+        if ctype == "text":
+            text = content.get("text", "")
+            return text if isinstance(text, str) else ""
+        if ctype == "content":
+            return extract_update_text(content.get("content"))
+        if ctype == "diff":
+            path = content.get("path", "")
+            return f"[diff: {path}]" if path else "[diff]"
+        if ctype == "terminal":
+            tid = content.get("terminalId", "")
+            return f"[terminal: {tid}]" if tid else "[terminal]"
+        return ""
+    if isinstance(content, list):
+        parts = [extract_update_text(item) for item in content]
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
+def initialize_response(*, protocol_version: int = PROTOCOL_VERSION) -> dict:
+    """Result of the server's initialize call.
+
+    Sessions cannot be resumed yet, prompts only take text and resource links, clients cannot push MCP servers, and there is nothing to authenticate since provider credentials live in Swival's own config.
     """
     return {
         "protocolVersion": protocol_version,
@@ -263,12 +341,11 @@ def initialize_response(*, protocol_version: int = PROTOCOL_VERSION) -> dict:
 
 
 def session_update_payload(session_id: str, update: dict) -> dict:
-    """Wrap an update body in the {sessionId, update} envelope."""
+    """Params of a session/update notification."""
     return {"sessionId": session_id, "update": update}
 
 
 def available_commands_update(commands: list[dict]) -> dict:
-    """An available_commands_update update body advertising slash commands."""
     return {
         "sessionUpdate": UPDATE_AVAILABLE_COMMANDS,
         "availableCommands": commands,
@@ -276,17 +353,11 @@ def available_commands_update(commands: list[dict]) -> dict:
 
 
 def acp_command_descriptors() -> list[dict]:
-    """Build ACP AvailableCommand objects from the shared command registry.
+    """Slash commands the server advertises to ACP clients.
 
-    Advertises the slash commands that behave sensibly over ACP, where a
-    session is persistent and multi-turn and every command runs through the
-    REPL executor. Commands tied to the interactive REPL itself are left out
-    via the registry's ``acp`` flag: the ``!!`` shell escape, the flow-control
-    exit/quit/copy commands, and the background-loop family (whose loop
-    registry is not wired up on the ACP path).
-
-    Names drop the leading slash to match the ACP convention: the client
-    re-adds it and sends the command back as ordinary session/prompt text.
+    Only commands that make sense in a persistent ACP session are listed.
+    The registry's acp flag leaves out the ones tied to the terminal REPL, such as the !! shell escape, exit, quit, copy and the background loops.
+    Names drop the leading slash, as ACP expects: the client adds it back and sends the command as plain prompt text.
     """
     from .input_commands import INPUT_COMMANDS
 
@@ -306,7 +377,6 @@ def acp_command_descriptors() -> list[dict]:
 
 
 def text_chunk_update(text: str) -> dict:
-    """An agent_message_chunk update body."""
     return {
         "sessionUpdate": UPDATE_AGENT_MESSAGE_CHUNK,
         "content": {"type": "text", "text": text},
@@ -314,7 +384,6 @@ def text_chunk_update(text: str) -> dict:
 
 
 def thought_chunk_update(text: str) -> dict:
-    """An agent_thought_chunk update body."""
     return {
         "sessionUpdate": UPDATE_AGENT_THOUGHT_CHUNK,
         "content": {"type": "text", "text": text},
@@ -328,7 +397,7 @@ def tool_call_update(
     arguments: Any,
     status: str = TOOL_STATUS_IN_PROGRESS,
 ) -> dict:
-    """A tool_call update body (announces a new tool call)."""
+    """Update announcing a new tool call."""
     body: dict[str, Any] = {
         "sessionUpdate": UPDATE_TOOL_CALL,
         "toolCallId": tool_call_id,
@@ -348,7 +417,7 @@ def tool_call_update_update(
     content: str | None = None,
     raw_output: Any = None,
 ) -> dict:
-    """A tool_call_update update body (status transition + result)."""
+    """Update reporting a tool call's new status, and its output once it has one."""
     body: dict[str, Any] = {
         "sessionUpdate": UPDATE_TOOL_CALL_UPDATE,
         "toolCallId": tool_call_id,
@@ -364,27 +433,16 @@ def tool_call_update_update(
 
 
 class UnsupportedContentBlockError(ValueError):
-    """Raised when a prompt contains a content block we did not advertise.
-
-    Examples: an `image` block when promptCapabilities.image is false, or an
-    embedded `resource` block when embeddedContext is false.
-    """
+    """A prompt used a content type the server did not advertise, such as an image."""
 
 
 def extract_prompt_text(prompt: Any) -> str:
-    """Pull text from an ACP session/prompt 'prompt' field.
+    """Text of a session/prompt request.
 
-    Supported in v1 (per ACP baseline + advertised capabilities):
-      - text blocks: emitted as-is
-      - resource_link blocks: emitted as a "[name](uri)" reference, or just
-        the embedded `text` field if the client provided one. Required by
-        the ACP baseline regardless of advertised capabilities.
-
-    Rejected (capability not advertised in initialize_response()):
-      - image, audio: raise UnsupportedContentBlockError
-      - resource (embedded): raise UnsupportedContentBlockError
-
-    Unknown block types are skipped silently for forward compatibility.
+    Text blocks are kept as they are.
+    Resource links, which every ACP agent must accept, become their inline text when the client sent one, or a [name](uri) link otherwise.
+    Images, audio and embedded resources raise UnsupportedContentBlockError because initialize does not advertise them.
+    Unknown block types are skipped so newer clients still work.
     """
     if isinstance(prompt, str):
         return prompt
