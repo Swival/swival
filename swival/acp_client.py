@@ -75,9 +75,9 @@ from .acp_types import (
     permission_selected_result,
 )
 from .completer import find_file_prefix
-from .input_commands import EXIT_COMMANDS
+from .input_commands import EXIT_COMMANDS, INPUT_COMMANDS
 from .instructions import InstructionSet
-from .repl_ui import ReplUI
+from .repl_ui import ReplUI, copy_to_clipboard
 
 # Wire traffic only ever goes to the --acp-log file, never to the application's logging.
 # Each client logs through its own child logger, so two clients never share a log file.
@@ -246,8 +246,9 @@ class AcpRpcClient:
         self.modes: dict[str, Any] = {}
         self.config_options: list[dict[str, Any]] = []
         self.session_meta: dict[str, Any] = {}
-        self.available_commands: list[dict[str, Any]] = []
+        self.available_commands: list[dict[str, Any]] | None = None
         self.usage: dict[str, Any] = {}
+        self.last_answer: str | None = None
 
     @property
     def command_display(self) -> str:
@@ -612,8 +613,9 @@ class AcpRpcClient:
         """
         self.close_session()
         with self._state_lock:
-            self.available_commands = []
+            self.available_commands = None
             self.usage = {}
+            self.last_answer = None
             self._abandoned_prompt_id = None
         params: dict[str, Any] = {
             # ACP requires mcpServers even though Swival never hands any to the agent.
@@ -780,9 +782,10 @@ class AcpRpcClient:
         with self._state_lock:
             return list(self.config_options)
 
-    def agent_commands(self) -> list[tuple[str, str]]:
-        """The agent's own slash commands, as (name with its slash, description) pairs."""
+    def _agent_command_pairs(self) -> list[tuple[str, str]] | None:
         with self._state_lock:
+            if self.available_commands is None:
+                return None
             commands = list(self.available_commands)
         out = []
         for info in commands:
@@ -791,6 +794,15 @@ class AcpRpcClient:
                 slash = name if name.startswith("/") else f"/{name}"
                 out.append((slash, str(info.get("description") or "")))
         return out
+
+    def agent_commands(self) -> list[tuple[str, str]]:
+        """The agent's own slash commands, as (name with its slash, description) pairs."""
+        return self._agent_command_pairs() or []
+
+    def advertised_commands(self) -> set[str] | None:
+        """Lowercase agent slash commands once advertised, or None before any update."""
+        pairs = self._agent_command_pairs()
+        return None if pairs is None else {cmd.lower() for cmd, _ in pairs}
 
     def context_usage(self) -> tuple[int, int] | None:
         """Tokens used and the context size, once the agent has reported both."""
@@ -906,9 +918,13 @@ class AcpRpcClient:
         stop_reason = reply.get("stopReason") if isinstance(reply, dict) else None
         if not isinstance(stop_reason, str) or not stop_reason:
             stop_reason = STOP_END_TURN
+        answer = "".join(parts["answer"])
+        if answer:
+            with self._state_lock:
+                self.last_answer = answer
         return AcpPromptResult(
             stop_reason=stop_reason,
-            text="".join(parts["answer"]),
+            text=answer,
             thought="".join(parts["reasoning"]),
             cancelled=stop_reason == STOP_CANCELLED,
         )
@@ -1180,8 +1196,11 @@ _LOCAL_COMMANDS: dict[str, str] = {
     "/model": "Show or switch the active model",
     "/mode": "Show or switch the active mode",
     "/effort": "Show or switch thinking level",
+    "/reasoning": "Show or switch thinking level (alias for /effort)",
     "/config": "Show or set session options",
     "/new": "Start a fresh session (or restart the agent)",
+    "/clear": "Start a fresh session (alias for /new)",
+    "/copy": "Copy the agent's last answer to clipboard",
     "/status": "Show agent, session, and usage info",
     "/exit": "Exit Swival",
     "/quit": "Exit Swival",
@@ -1202,6 +1221,16 @@ class _OptionCommand:
     missing: str | None = None
 
 
+_EFFORT_COMMAND = _OptionCommand(
+    "thought_level",
+    "thinking level",
+    12,
+    AcpRpcClient.current_thought_level,
+    AcpRpcClient.set_thought_level,
+    unset="(default)",
+    missing="This agent does not expose a thinking level option.",
+)
+
 _OPTION_COMMANDS = {
     "/model": _OptionCommand(
         "model",
@@ -1219,15 +1248,8 @@ _OPTION_COMMANDS = {
         AcpRpcClient.set_mode,
         heading="Available modes:",
     ),
-    "/effort": _OptionCommand(
-        "thought_level",
-        "thinking level",
-        12,
-        AcpRpcClient.current_thought_level,
-        AcpRpcClient.set_thought_level,
-        unset="(default)",
-        missing="This agent does not expose a thinking level option.",
-    ),
+    "/effort": _EFFORT_COMMAND,
+    "/reasoning": _EFFORT_COMMAND,
 }
 
 
@@ -1272,7 +1294,7 @@ class AcpCompleter(Completer):
             if cmd.startswith(low):
                 yield Completion(cmd, start_position=-len(prefix), display_meta=desc)
         for cmd, desc in self._client.agent_commands():
-            if cmd not in _LOCAL_COMMANDS and cmd.lower().startswith(low):
+            if cmd.lower() not in _LOCAL_COMMANDS and cmd.lower().startswith(low):
                 yield Completion(
                     cmd,
                     start_position=-len(prefix),
@@ -1454,7 +1476,11 @@ def _print_acp_help(client: AcpRpcClient) -> None:
     fmt.info("Swival ACP client commands:")
     for cmd, desc in _LOCAL_COMMANDS.items():
         fmt.info(f"  {cmd:<14} {desc}")
-    agent_cmds = client.agent_commands()
+    agent_cmds = [
+        (cmd, desc)
+        for cmd, desc in client.agent_commands()
+        if cmd.lower() not in _LOCAL_COMMANDS
+    ]
     if agent_cmds:
         fmt.info("\nAgent commands:")
         for cmd, desc in agent_cmds:
@@ -1527,16 +1553,20 @@ def _start_new_session(client: AcpRpcClient, base_dir: Path) -> None:
 def _handle_local_command(
     line: str, client: AcpRpcClient, base_dir: Path
 ) -> tuple[bool, bool]:
-    """Run one of the client's own slash commands.
+    """Handle slash commands in the ACP client REPL.
 
     Returns (handled, should_exit).
-    Any other slash command is left to the caller, which sends it to the agent.
+    Local commands run here, and commands advertised by the agent are left for the caller to send as a turn.
+    Once the agent has advertised its commands, unrecognized slash commands are rejected locally instead of being sent as plain text.
+    If the agent has not advertised a command list, non-local slash commands are forwarded as before.
     """
     stripped = line.strip()
     if not stripped.startswith("/"):
         return False, False
     pieces = stripped.split(None, 1)
     cmd = pieces[0].lower()
+    if len(cmd) == 1 or "/" in cmd[1:]:
+        return False, False
     arg = pieces[1] if len(pieces) > 1 else ""
 
     if cmd in EXIT_COMMANDS:
@@ -1545,14 +1575,24 @@ def _handle_local_command(
         _print_acp_help(client)
     elif cmd == "/status":
         _print_acp_status(client, base_dir)
-    elif cmd == "/new":
+    elif cmd in ("/new", "/clear"):
         _start_new_session(client, base_dir)
+    elif cmd == "/copy":
+        copy_to_clipboard(client.last_answer)
     elif cmd in _OPTION_COMMANDS:
         _option_command(client, _OPTION_COMMANDS[cmd], arg)
     elif cmd == "/config":
         _config_command(client, arg)
     else:
-        return False, False
+        advertised = client.advertised_commands()
+        if advertised is None or cmd in advertised:
+            return False, False
+        if cmd in INPUT_COMMANDS:
+            fmt.error(
+                f"{cmd} is not supported in ACP client mode. Run /help to see available commands."
+            )
+        else:
+            fmt.error(f"Unknown command {cmd}. Run /help to see available commands.")
     return True, False
 
 
@@ -1756,10 +1796,14 @@ def _run_repl(
             line = ev.text.strip()
             if not line:
                 continue
+            prev_sid = client.session_id
             handled, should_exit = _handle_local_command(line, client, base_dir)
             if should_exit:
                 break
-            if not handled:
+            if handled:
+                if client.session_id != prev_sid:
+                    has_turns = False
+            else:
                 run_turn(line)
     finally:
         ui.stop()

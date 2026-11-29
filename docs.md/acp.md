@@ -60,13 +60,15 @@ The top-level `model` and `reasoning_effort` from your config are not used, sinc
 
 ### Interactive commands
 
-In ACP client REPL mode, Swival provides local session commands and forwards any other `/command` directly to the agent:
+In ACP client REPL mode, Swival handles its own session commands locally and forwards slash commands advertised by the agent.
+Once the agent advertises its commands, unrecognized slash commands are rejected locally instead of being sent as plain text.
 
 - `/model [id]`: list available models or switch the active model
 - `/mode [id]`: list available modes or switch the active mode
-- `/effort [level]`: list or switch the thinking level when the agent exposes one
+- `/effort [level]`, `/reasoning [level]`: list or switch the thinking level when the agent exposes one
 - `/config [id value]`: inspect or update session options exposed by the agent
-- `/new`: start a fresh session (or restart the agent if it exited)
+- `/new`, `/clear`: start a fresh session (or restart the agent if it exited)
+- `/copy`: copy the agent's last answer to the clipboard
 - `/status`: display agent info, session ID, model, mode, and context usage
 - `/help`: list local and agent commands
 - `/exit`, `/quit`: close the session and exit

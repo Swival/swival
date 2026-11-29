@@ -137,13 +137,15 @@ acp_mode = &quot;default&quot;
 The top-level <code>model</code> and <code>reasoning_effort</code> from your config are not used, since they are meant for Swival's own LLM.</p>
 <p><code>acp_agent</code> and <code>acp_mode</code> only work inside a profile, and <code>active_profile</code> can't point to an ACP profile, so normal <code>swival</code> runs and editor integrations (<code>swival --acp</code>) stay unaffected.</p>
 <h3 id="interactive-commands">Interactive commands</h3>
-<p>In ACP client REPL mode, Swival provides local session commands and forwards any other <code>/command</code> directly to the agent:</p>
+<p>In ACP client REPL mode, Swival handles its own session commands locally and forwards slash commands advertised by the agent.
+Once the agent advertises its commands, unrecognized slash commands are rejected locally instead of being sent as plain text.</p>
 <ul>
 <li><code>/model [id]</code>: list available models or switch the active model</li>
 <li><code>/mode [id]</code>: list available modes or switch the active mode</li>
-<li><code>/effort [level]</code>: list or switch the thinking level when the agent exposes one</li>
+<li><code>/effort [level]</code>, <code>/reasoning [level]</code>: list or switch the thinking level when the agent exposes one</li>
 <li><code>/config [id value]</code>: inspect or update session options exposed by the agent</li>
-<li><code>/new</code>: start a fresh session (or restart the agent if it exited)</li>
+<li><code>/new</code>, <code>/clear</code>: start a fresh session (or restart the agent if it exited)</li>
+<li><code>/copy</code>: copy the agent's last answer to the clipboard</li>
 <li><code>/status</code>: display agent info, session ID, model, mode, and context usage</li>
 <li><code>/help</code>: list local and agent commands</li>
 <li><code>/exit</code>, <code>/quit</code>: close the session and exit</li>

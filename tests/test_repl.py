@@ -30,7 +30,6 @@ from swival.agent import (
     _repl_snapshot_save,
     _repl_snapshot_restore,
     _repl_snapshot_unsave,
-    _repl_copy,
     _last_assistant_text,
     _safe_agents_md_path,
     remember_agents_fact,
@@ -47,6 +46,7 @@ from swival.repl_ui import (
     _REPL_SHIFT_ENTER_SEQUENCES,
     _REPL_STEER_SEQUENCES,
     _repl_key_bindings,
+    copy_to_clipboard,
 )
 from swival.command_policy import CommandPolicy
 from swival.snapshot import SnapshotState
@@ -2670,7 +2670,7 @@ class TestCopyCommand:
             patch("sys.platform", "darwin"),
             patch("subprocess.run") as mock_run,
         ):
-            _repl_copy("hello world")
+            copy_to_clipboard("hello world")
         mock_run.assert_called_once()
         args, kwargs = mock_run.call_args
         assert args[0] == ["pbcopy"]
@@ -2683,7 +2683,7 @@ class TestCopyCommand:
             patch("sys.platform", "win32"),
             patch("subprocess.run") as mock_run,
         ):
-            _repl_copy("hello")
+            copy_to_clipboard("hello")
         assert mock_run.call_args[0][0] == ["clip"]
 
     def test_copy_linux_wl_copy(self):
@@ -2693,7 +2693,7 @@ class TestCopyCommand:
             patch("shutil.which", return_value="/usr/bin/wl-copy"),
             patch("subprocess.run") as mock_run,
         ):
-            _repl_copy("hello")
+            copy_to_clipboard("hello")
         assert mock_run.call_args[0][0] == ["wl-copy"]
 
     def test_copy_linux_xclip(self):
@@ -2711,7 +2711,7 @@ class TestCopyCommand:
             patch("shutil.which", side_effect=_which),
             patch("subprocess.run") as mock_run,
         ):
-            _repl_copy("hello")
+            copy_to_clipboard("hello")
         assert mock_run.call_args[0][0] == ["xclip", "-selection", "clipboard"]
 
     def test_copy_linux_no_utility(self, capsys):
@@ -2721,14 +2721,14 @@ class TestCopyCommand:
             patch("shutil.which", return_value=None),
             patch("subprocess.run") as mock_run,
         ):
-            _repl_copy("hello")
+            copy_to_clipboard("hello")
         mock_run.assert_not_called()
         assert "no clipboard utility" in capsys.readouterr().err
 
     def test_copy_no_text(self, capsys):
         """With no prior answer, warn and do not shell out."""
         with patch("subprocess.run") as mock_run:
-            _repl_copy(None)
+            copy_to_clipboard(None)
         mock_run.assert_not_called()
         assert "nothing to copy" in capsys.readouterr().err
 
@@ -2743,7 +2743,7 @@ class TestCopyCommand:
                 side_effect=subprocess.SubprocessError("broken"),
             ),
         ):
-            _repl_copy("hello")
+            copy_to_clipboard("hello")
         assert "clipboard copy failed" in capsys.readouterr().err
 
     def test_help_includes_copy(self):
@@ -2764,7 +2764,7 @@ class TestCopyCommand:
         with (
             patch("prompt_toolkit.PromptSession", return_value=mock_session),
             patch("swival.agent.run_agent_loop", side_effect=fake_loop) as mock_loop,
-            patch("swival.agent._repl_copy") as mock_copy,
+            patch("swival.repl_ui.copy_to_clipboard") as mock_copy,
         ):
             repl_loop(messages, [], **_loop_kwargs(tmp_path))
 
@@ -2785,7 +2785,7 @@ class TestCopyCommand:
         with (
             patch("prompt_toolkit.PromptSession", return_value=mock_session),
             patch("swival.agent.run_agent_loop", side_effect=fake_loop),
-            patch("swival.agent._repl_copy") as mock_copy,
+            patch("swival.repl_ui.copy_to_clipboard") as mock_copy,
         ):
             repl_loop(messages, [], **_loop_kwargs(tmp_path))
 

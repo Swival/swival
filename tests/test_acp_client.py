@@ -466,7 +466,9 @@ class TestPermissionPromptAndCommands:
             params, input_fn=read_line
         ) == permission_selected_result(chosen)
 
-    def test_local_commands_and_agent_passthrough(self, open_session, tmp_path: Path):
+    def test_local_commands_and_agent_passthrough(
+        self, open_session, tmp_path: Path, capsys
+    ):
         with open_session() as client:
 
             def run(line: str) -> tuple[bool, bool]:
@@ -480,14 +482,82 @@ class TestPermissionPromptAndCommands:
             assert client.current_mode_label() == "plan"
             assert run("/effort xhigh") == (True, False)
             assert client.current_thought_level() == "xhigh"
+            assert run("/reasoning high") == (True, False)
+            assert client.current_thought_level() == "high"
             assert run("/new") == (True, False)
             assert client.session_id == "sess-2"
-            # The options picked above survive /new.
+            # The options picked above survive /new and /clear.
             assert client.current_model_label() == "gemini-4-carbon"
             assert client.current_mode_label() == "plan"
-            assert client.current_thought_level() == "xhigh"
+            assert client.current_thought_level() == "high"
+            assert run("/clear") == (True, False)
+            assert client.session_id == "sess-3"
+            assert client.current_model_label() == "gemini-4-carbon"
+            assert client.current_mode_label() == "plan"
+            assert client.current_thought_level() == "high"
             assert run("/exit") == (True, True)
+            # Agent-advertised slash commands are forwarded.
             assert run("/compact") == (False, False)
+            assert run("/COMPACT now") == (False, False)
+            # Swival commands not advertised by the agent are rejected locally.
+            capsys.readouterr()
+            assert run("/save") == (True, False)
+            assert "not supported in ACP client mode" in capsys.readouterr().err
+            # Unrecognized slash commands are rejected locally, not forwarded.
+            assert run("/unknown-cmd") == (True, False)
+            assert "Unknown command /unknown-cmd" in capsys.readouterr().err
+            # Paths and bare "/" stay plain text.
+            assert run("/etc/hosts check this") == (False, False)
+            assert run("/") == (False, False)
+
+    def test_help_hides_agent_commands_shadowed_by_local(self, capsys, tmp_path: Path):
+        client = AcpRpcClient("unused")
+        client.available_commands = [
+            {"name": "clear", "description": "Remote clear"},
+            {"name": "compact", "description": "Compact context"},
+        ]
+        assert _handle_local_command("/help", client, tmp_path) == (True, False)
+        err = capsys.readouterr().err
+        assert "Remote clear" not in err
+        assert "/compact" in err
+
+    def test_copy_copies_last_answer_and_resets_on_clear(
+        self, open_session, tmp_path: Path, monkeypatch
+    ):
+        copied: list[str | None] = []
+        monkeypatch.setattr("swival.acp_client.copy_to_clipboard", copied.append)
+        with open_session() as client:
+            assert _handle_local_command("/copy", client, tmp_path) == (True, False)
+            assert copied == [None]
+
+            result = client.prompt("hello")
+            assert result.text
+            assert _handle_local_command("/copy", client, tmp_path) == (True, False)
+            assert copied[-1] == result.text
+
+            assert _handle_local_command("/clear", client, tmp_path) == (True, False)
+            assert _handle_local_command("/copy", client, tmp_path) == (True, False)
+            assert copied[-1] is None
+
+    def test_unadvertised_commands_forwarded_until_agent_sends_list(
+        self, tmp_path: Path, capsys
+    ):
+        client = AcpRpcClient("unused")
+        assert client.advertised_commands() is None
+        # Before any available_commands_update, non-local slash commands pass through.
+        assert _handle_local_command("/compact", client, tmp_path) == (False, False)
+        assert _handle_local_command("/custom", client, tmp_path) == (False, False)
+        # Local commands still run locally.
+        assert _handle_local_command("/help", client, tmp_path) == (True, False)
+
+        # Once the agent advertises a list (even empty), unknown commands are rejected.
+        client.available_commands = []
+        assert client.advertised_commands() == set()
+        capsys.readouterr()
+        assert _handle_local_command("/compact", client, tmp_path) == (True, False)
+        assert "not supported in ACP client mode" in capsys.readouterr().err
+        assert _handle_local_command("/custom", client, tmp_path) == (True, False)
+        assert "Unknown command /custom" in capsys.readouterr().err
 
     def test_stale_session_updates_and_permissions_are_ignored(self, monkeypatch):
         client = AcpRpcClient("unused")
@@ -531,7 +601,9 @@ class TestPermissionPromptAndCommands:
         def complete(text: str) -> list[str]:
             return [c.text for c in completer.get_completions(Document(text), None)]
 
-        assert {"/model", "/mode", "/compact"} <= set(complete("/"))
+        assert {"/model", "/mode", "/clear", "/copy", "/reasoning", "/compact"} <= set(
+            complete("/")
+        )
         assert complete("/model gem") == ["gemini-4-neon", "gemini-4-carbon"]
         assert complete("/mode ") == ["default", "auto"]
 

@@ -15094,33 +15094,6 @@ def _last_assistant_text(messages: list) -> str | None:
     return None
 
 
-def _repl_copy(text: str | None) -> None:
-    """Copy text to the system clipboard (best-effort, platform-dependent)."""
-    if not text:
-        fmt.warning("nothing to copy — no output yet.")
-        return
-    import shutil
-    import subprocess
-
-    if sys.platform == "darwin":
-        cmd = ["pbcopy"]
-    elif sys.platform == "win32":
-        cmd = ["clip"]
-    else:
-        if shutil.which("wl-copy"):
-            cmd = ["wl-copy"]
-        elif shutil.which("xclip"):
-            cmd = ["xclip", "-selection", "clipboard"]
-        else:
-            fmt.warning("no clipboard utility found (install xclip or wl-clipboard).")
-            return
-    try:
-        subprocess.run(cmd, input=text.encode(), check=True, timeout=5)
-        fmt.info("copied to clipboard.")
-    except (subprocess.SubprocessError, FileNotFoundError) as exc:
-        fmt.warning(f"clipboard copy failed: {exc}")
-
-
 def _repl_snapshot_save(
     label: str, messages: list, snapshot_state: "SnapshotState | None"
 ) -> tuple[str, bool]:
@@ -16177,7 +16150,9 @@ def execute_input(
             )
 
         if cmd == "/copy":
-            _repl_copy(ctx.last_answer or _last_assistant_text(ctx.messages))
+            from .repl_ui import copy_to_clipboard
+
+            copy_to_clipboard(ctx.last_answer or _last_assistant_text(ctx.messages))
             return StepResult(kind="flow_control")
         # Agent-turn commands.
         if cmd == "/btw":

@@ -1276,3 +1276,30 @@ def _render_ansi(renderable, width: int) -> str:
     )
     console.print(renderable, end="")
     return console.file.getvalue().rstrip("\n")
+
+
+def copy_to_clipboard(text: str | None) -> None:
+    """Copy text to the system clipboard (best-effort, platform-dependent)."""
+    if not text:
+        fmt.warning("nothing to copy: no output yet.")
+        return
+    import shutil
+    import subprocess
+
+    if sys.platform == "darwin":
+        cmd = ["pbcopy"]
+    elif sys.platform == "win32":
+        cmd = ["clip"]
+    else:
+        if shutil.which("wl-copy"):
+            cmd = ["wl-copy"]
+        elif shutil.which("xclip"):
+            cmd = ["xclip", "-selection", "clipboard"]
+        else:
+            fmt.warning("no clipboard utility found (install xclip or wl-clipboard).")
+            return
+    try:
+        subprocess.run(cmd, input=text.encode(), check=True, timeout=5)
+        fmt.info("copied to clipboard.")
+    except (subprocess.SubprocessError, FileNotFoundError) as exc:
+        fmt.warning(f"clipboard copy failed: {exc}")

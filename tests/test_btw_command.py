@@ -636,7 +636,7 @@ class TestCleanupAndAccounting:
             "_invoke_agent_turn",
             lambda *a, **k: TurnOutcome("the answer", False, False),
         )
-        monkeypatch.setattr(agent, "_repl_copy", copied.append)
+        monkeypatch.setattr("swival.repl_ui.copy_to_clipboard", copied.append)
         result = _run_btw(ctx, "/btw tell me")
         assert result.kind == "agent_turn"
         assert result.text == "the answer"
