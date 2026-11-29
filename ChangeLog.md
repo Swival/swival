@@ -2,8 +2,10 @@
 
 All notable user-facing changes to Swival.
 
-## Unreleased
+## 1,9,7
 
+- Swival can now act as an interactive ACP client with `--acp-agent CMD` (for example `swival --acp-agent "agy acp"` to use a Google AI Pro/Ultra plan with Swival, or another `swival --acp` instance).
+  ACP agents can be saved as regular named profiles (`acp_agent`, `acp_mode`), and support (automatic) model switching.
 - You can now steer the model while it works in the REPL.
   Type a correction and press `Alt+Enter` to have the model act on it after the current step, without waiting for the whole task to finish.
   Pressing `Enter` still queues your message for after the task.
