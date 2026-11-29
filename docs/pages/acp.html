@@ -117,6 +117,9 @@
 <pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot; --model gemini-4-neon --reasoning-effort high --acp-mode default
 </code></pre>
 <p>If an explicit model, mode, or thinking level is rejected by the agent, Swival exits with an error instead of falling back to a default.</p>
+<p>When the agent supports appended instructions (such as <code>agy acp</code>), Swival forwards <code>~/.config/swival/AGENTS.md</code> and <code>~/.agents/AGENTS.md</code> automatically.
+Agents like <code>agy acp</code> read project <code>AGENTS.md</code> files themselves, so Swival doesn't send those.
+<code>--no-instructions</code> only skips the two files above, not what the agent reads on its own.</p>
 <h3 id="permissions-and-incompatible-flags">Permissions and incompatible flags</h3>
 <p>In ACP client mode, the external agent runs its own agent loop, tools, and permission policy. Swival's own access, sandbox, review, and provider flags (<code>--files</code>, <code>--commands</code>, <code>--yolo</code>, <code>--sandbox</code>, <code>--reviewer</code>, <code>--self-review</code>, <code>--report</code>, <code>--provider</code>, and similar) do not apply and are rejected if passed alongside <code>--acp-agent</code>.</p>
 <h3 id="saving-an-acp-profile">Saving an ACP profile</h3>

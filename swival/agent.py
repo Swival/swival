@@ -8256,6 +8256,7 @@ _ACP_CLIENT_DESTS = frozenset(
         "repl",
         "quiet",
         "show_thinking",
+        "no_instructions",
         "base_dir",
         "color",
         "no_color",
@@ -8310,6 +8311,23 @@ def _run_acp_client_mode(
     args.verbose = not args.quiet
     fmt.init(color=args.color, no_color=args.no_color)
 
+    # Agents like agy read project AGENTS.md on their own, so only forward Swival's user-level and cross-agent files here.
+    acp_instructions = None
+    if not args.no_instructions:
+        from .config import global_config_dir
+
+        inst_set = instructions_mod.load(
+            str(base_dir),
+            global_config_dir(),
+            include_project=False,
+            verbose=False,
+        )
+        if inst_set.errors:
+            fmt.error(instructions_mod.unreadable_message(inst_set.errors))
+            return 1
+        if any(s.text.strip() for s in inst_set.sources):
+            acp_instructions = inst_set
+
     from .acp_client import run_acp_client
 
     return run_acp_client(
@@ -8323,6 +8341,7 @@ def _run_acp_client_mode(
         log_path=args.acp_log,
         verbose=args.verbose,
         show_thinking=args.show_thinking,
+        instructions=acp_instructions,
     )
 
 

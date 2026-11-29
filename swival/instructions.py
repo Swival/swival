@@ -72,6 +72,7 @@ class InstructionSource:
     path: str
     scope: str  # "project", "user" or "global"
     text: str
+    size: int = 0
 
 
 @dataclass
@@ -139,14 +140,15 @@ def discover(
     config_dir: "Path | None" = None,
     *,
     start_dir: "Path | None" = None,
+    include_project: bool = True,
 ) -> list[tuple[Path, str]]:
     """List the applicable ``AGENTS.md`` files as ``(path, scope)``.
 
     The order is the loading order and it does not change: the user config
     directory first, then the cross-agent directory, and finally each project
-    directory from *base_dir* down to *start_dir*.
+    directory from *base_dir* down to *start_dir* (when *include_project* is
+    True).
     """
-    root = Path(base_dir).resolve()
     found: list[tuple[Path, str]] = []
 
     if config_dir is not None:
@@ -158,13 +160,15 @@ def discover(
     if _is_file_or_unreadable(global_path):
         found.append((global_path, "global"))
 
-    proj_dirs = (
-        _collect_project_dirs(root, start_dir) if start_dir is not None else [root]
-    )
-    for proj_dir in proj_dirs:
-        proj_path = proj_dir / "AGENTS.md"
-        if _is_file_or_unreadable(proj_path):
-            found.append((proj_path, "project"))
+    if include_project:
+        root = Path(base_dir).resolve()
+        proj_dirs = (
+            _collect_project_dirs(root, start_dir) if start_dir is not None else [root]
+        )
+        for proj_dir in proj_dirs:
+            proj_path = proj_dir / "AGENTS.md"
+            if _is_file_or_unreadable(proj_path):
+                found.append((proj_path, "project"))
 
     return found
 
@@ -233,6 +237,7 @@ def load(
     config_dir: "Path | None" = None,
     *,
     start_dir: "Path | None" = None,
+    include_project: bool = True,
     verbose: bool = False,
 ) -> InstructionSet:
     """Read every applicable instruction file and render them as one block."""
@@ -241,7 +246,12 @@ def load(
     result = InstructionSet()
     remaining = MAX_INSTRUCTION_TOTAL_BYTES
 
-    for path, scope in discover(base_dir, config_dir, start_dir=start_dir):
+    for path, scope in discover(
+        base_dir,
+        config_dir,
+        start_dir=start_dir,
+        include_project=include_project,
+    ):
         read = _read_whole(path, remaining)
         if read.message is not None:
             (result.errors if read.oversized else result.skipped).append(read.message)
@@ -253,6 +263,7 @@ def load(
                 path=str(path),
                 scope=scope,
                 text=strip_markdown_comments(read.text),
+                size=read.size,
             )
         )
         if verbose:
@@ -411,8 +422,15 @@ def admit(
     )
 
 
-def unreadable_message(admission: InstructionAdmission) -> str:
+def unreadable_message(
+    admission_or_errors: "InstructionAdmission | list[str]",
+) -> str:
     """The terminal diagnostic for a set we could not read whole."""
+    errors = (
+        admission_or_errors.read_errors
+        if isinstance(admission_or_errors, InstructionAdmission)
+        else admission_or_errors
+    )
     lines = [
         "Some instruction files could not be read.",
         "Fix or shorten the listed files, or restart with:",
@@ -420,7 +438,7 @@ def unreadable_message(admission: InstructionAdmission) -> str:
         "",
         "Could not read:",
     ]
-    lines.extend(f"  {error}" for error in admission.read_errors)
+    lines.extend(f"  {error}" for error in errors)
     return "\n".join(lines)
 
 

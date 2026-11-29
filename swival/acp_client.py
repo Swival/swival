@@ -76,6 +76,7 @@ from .acp_types import (
 )
 from .completer import find_file_prefix
 from .input_commands import EXIT_COMMANDS
+from .instructions import InstructionSet
 from .repl_ui import ReplUI
 
 # Wire traffic only ever goes to the --acp-log file, never to the application's logging.
@@ -198,10 +199,12 @@ class AcpRpcClient:
         *,
         cwd: str | Path | None = None,
         log_path: str | None = None,
+        system_prompt_append: str | None = None,
     ) -> None:
         self._argv = _parse_agent_command(command)
         self._cwd = str(Path(cwd or os.getcwd()).resolve())
         self._log_path = log_path
+        self._system_prompt_append = system_prompt_append or None
         self._log = logger.getChild(f"client{next(_client_numbers)}")
         self._log_handler: logging.Handler | None = None
         self._state_lock = threading.Lock()
@@ -593,6 +596,15 @@ class AcpRpcClient:
                 self.session_id = None
             self._abandoned_prompt_id = None
 
+    def supports_system_prompt_append(self) -> bool:
+        """True when the agent advertises Antigravity's systemPrompt.append capability."""
+        with self._state_lock:
+            caps = self.agent_capabilities
+        meta = _as_dict(caps.get("_meta"))
+        agy = _as_dict(meta.get("antigravity"))
+        sp = _as_dict(agy.get("systemPrompt"))
+        return sp.get("append") is True
+
     def new_session(self, cwd: str | Path | None = None) -> dict[str, Any]:
         """Open a fresh session, leaving the current one.
 
@@ -603,11 +615,16 @@ class AcpRpcClient:
             self.available_commands = []
             self.usage = {}
             self._abandoned_prompt_id = None
-        result = self._rpc(
-            METHOD_SESSION_NEW,
+        params: dict[str, Any] = {
             # ACP requires mcpServers even though Swival never hands any to the agent.
-            {"cwd": str(Path(cwd or self._cwd).resolve()), "mcpServers": []},
-        )
+            "cwd": str(Path(cwd or self._cwd).resolve()),
+            "mcpServers": [],
+        }
+        if self._system_prompt_append and self.supports_system_prompt_append():
+            params["_meta"] = {
+                "antigravity": {"systemPrompt": {"append": self._system_prompt_append}}
+            }
+        result = self._rpc(METHOD_SESSION_NEW, params)
         sid = result.get("sessionId")
         if not isinstance(sid, str) or not sid:
             raise AcpClientError(
@@ -1551,6 +1568,7 @@ def run_acp_client(
     log_path: str | None = None,
     verbose: bool = True,
     show_thinking: bool = False,
+    instructions: InstructionSet | None = None,
 ) -> int:
     """Connect to an ACP agent and run one question or the REPL.
 
@@ -1567,7 +1585,12 @@ def run_acp_client(
 
     resolved_dir = base_dir.resolve()
     try:
-        client = AcpRpcClient(command, cwd=resolved_dir, log_path=log_path)
+        client = AcpRpcClient(
+            command,
+            cwd=resolved_dir,
+            log_path=log_path,
+            system_prompt_append=instructions.text if instructions else None,
+        )
     except AcpClientError as exc:
         fmt.error(str(exc))
         return 1
@@ -1583,6 +1606,11 @@ def run_acp_client(
             with connecting:
                 client.start()
                 client.new_session(cwd=resolved_dir)
+            if verbose and instructions and client.supports_system_prompt_append():
+                for source in instructions.sources:
+                    fmt.info(
+                        f"Loaded AGENTS.md ({source.size} bytes) from {Path(source.path).parent}"
+                    )
             for key, value in (
                 ("model", model),
                 ("mode", mode),

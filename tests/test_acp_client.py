@@ -94,15 +94,25 @@ _FAKE_ACP_AGENT_SCRIPT = textwrap.dedent(
 
         if method == "initialize":
             record({"event": "initialize", "pid": os.getpid(), "pgid": os.getpgrp()})
+            caps = {"sessionCapabilities": {"close": {}}}
+            if "--system-prompt-append" in flags:
+                caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
             reply(req_id, {
                 "protocolVersion": 1,
                 "agentInfo": {"name": "Fake ACP Agent", "version": "1.2.3"},
-                "agentCapabilities": {"sessionCapabilities": {"close": {}}},
+                "agentCapabilities": caps,
             })
         elif method == "session/new":
             if "--require-auth" in flags:
                 fail(req_id, -32000, "not logged in")
                 continue
+            record(
+                {
+                    "event": "session/new",
+                    "has_meta": "_meta" in params,
+                    "meta": params.get("_meta"),
+                }
+            )
             # Like the real agy, every new session starts at the agent defaults.
             state.update(DEFAULTS, session_num=state["session_num"] + 1)
             sid = f"sess-{state['session_num']}"
@@ -686,6 +696,87 @@ class TestRunAcpClientAndCli:
             run_main(monkeypatch, tmp_path, "--list-profiles", "--profile", "agy") == 0
         )
         assert "agent=agy acp" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("advertised", [True, False])
+    def test_instructions_sent_only_when_supported(
+        self, open_session, event_log: Path, tmp_path: Path, advertised: bool
+    ):
+        flags = ["--system-prompt-append"] if advertised else []
+        with open_session(
+            *flags,
+            "--event-log",
+            str(event_log),
+            system_prompt_append="Always use uv.",
+        ) as client:
+            assert client.supports_system_prompt_append() is advertised
+            client.new_session(cwd=tmp_path)
+
+        new_events = [e for e in read_events(event_log) if e["event"] == "session/new"]
+        assert [e["has_meta"] for e in new_events] == [advertised, advertised]
+        expected_meta = (
+            {"antigravity": {"systemPrompt": {"append": "Always use uv."}}}
+            if advertised
+            else None
+        )
+        assert [e["meta"] for e in new_events] == [expected_meta, expected_meta]
+
+    @pytest.mark.parametrize("disable_flag", [False, True])
+    def test_cli_forwards_user_and_global_agents_md_without_project(
+        self,
+        fake_acp_script: Path,
+        tmp_path: Path,
+        config_home: Path,
+        event_log: Path,
+        tty,
+        monkeypatch,
+        disable_flag: bool,
+    ):
+        (config_home / "AGENTS.md").write_text(
+            "<!-- secret comment -->\nPrefer concise answers.\n", encoding="utf-8"
+        )
+        global_agents = tmp_path / "cross_agent" / "AGENTS.md"
+        global_agents.parent.mkdir()
+        global_agents.write_text("Use uv everywhere.\n", encoding="utf-8")
+        monkeypatch.setattr(
+            "swival.instructions.global_agents_md_path", lambda: global_agents
+        )
+        # Project AGENTS.md is loaded by the agent itself, so Swival must not forward it.
+        (tmp_path / "AGENTS.md").write_text("Project only rule.\n", encoding="utf-8")
+
+        cmd = (
+            f"{sys.executable} {fake_acp_script} "
+            f"--system-prompt-append --event-log {event_log}"
+        )
+        argv = ["--acp-agent", cmd, "--quiet"]
+        if disable_flag:
+            argv.append("--no-instructions")
+        argv.append("hi")
+
+        assert run_main(monkeypatch, tmp_path, *argv) == 0
+        ev = next(e for e in read_events(event_log) if e["event"] == "session/new")
+        if disable_flag:
+            assert ev["has_meta"] is False
+            return
+        assert ev["has_meta"] is True
+        appended = ev["meta"]["antigravity"]["systemPrompt"]["append"]
+        assert "Prefer concise answers." in appended
+        assert "Use uv everywhere." in appended
+        assert "secret comment" not in appended
+        assert "Project only rule." not in appended
+
+    def test_cli_rejects_oversized_user_agents_md(
+        self,
+        fake_acp_script: Path,
+        tmp_path: Path,
+        config_home: Path,
+        tty,
+        monkeypatch,
+    ):
+        from swival.instructions import MAX_INSTRUCTION_FILE_BYTES
+
+        (config_home / "AGENTS.md").write_bytes(b"a" * (MAX_INSTRUCTION_FILE_BYTES + 1))
+        cmd = f"{sys.executable} {fake_acp_script} --system-prompt-append"
+        assert run_main(monkeypatch, tmp_path, "--acp-agent", cmd, "--quiet", "hi") == 1
 
     def test_acp_client_connects_to_swival_acp_server(self, tmp_path: Path):
         swival_bin = str(Path(sys.executable).parent / "swival")
