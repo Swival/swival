@@ -51,6 +51,16 @@ PROFILE_KEYS: set[str] = {
 
 _PROFILE_METADATA_KEYS: set[str] = {"description"}
 
+# A profile with acp_agent starts an external ACP agent instead of configuring an LLM, so it only takes these keys.
+ACP_PROFILE_KEYS: set[str] = {
+    "description",
+    "acp_agent",
+    "acp_mode",
+    "model",
+    "reasoning_effort",
+    "show_thinking",
+}
+
 CONFIG_KEYS: dict[str, type | tuple[type, ...]] = {
     "provider": str,
     "model": str,
@@ -479,6 +489,8 @@ def _resolve_paths(config: dict, config_dir: Path, source: str = "") -> None:
         for body in profiles.values():
             if isinstance(body, dict):
                 _resolve_command_model(body, config_dir, source)
+                if isinstance(body.get("acp_agent"), str):
+                    _resolve_config_command(body, "acp_agent", config_dir, source)
 
     for key in ("objective", "verify", "cache_dir"):
         if key in config:
@@ -489,10 +501,12 @@ def _resolve_paths(config: dict, config_dir: Path, source: str = "") -> None:
                 config[key] = str(config_dir / config[key])
 
 
-def _validate_profiles(profiles: dict, source: str) -> None:
+def _validate_profiles(
+    profiles: dict, source: str, keys: set[str] = PROFILE_KEYS
+) -> None:
     """Validate the [profiles.*] tables from a config file.
 
-    Each profile must be a table containing only PROFILE_KEYS.
+    Each profile must be a table containing only *keys*.
     """
     if not isinstance(profiles, dict):
         raise ConfigError(f"{source}: 'profiles' must be a table of tables")
@@ -502,8 +516,8 @@ def _validate_profiles(profiles: dict, source: str) -> None:
                 f"{source}: profiles.{name} must be a table, got {type(body).__name__}"
             )
         for key, value in body.items():
-            if key not in PROFILE_KEYS:
-                allowed = ", ".join(sorted(PROFILE_KEYS))
+            if key not in keys:
+                allowed = ", ".join(sorted(keys))
                 raise ConfigError(
                     f"{source}: profiles.{name}: '{key}' is not allowed in a profile. "
                     f"Profiles only support LLM-related keys: {allowed}"
@@ -515,7 +529,9 @@ def _validate_profiles(profiles: dict, source: str) -> None:
                         f"got {type(value).__name__}"
                     )
                 continue
-            _check_type(value, CONFIG_KEYS[key], f"{source}: profiles.{name}.{key}")
+            _check_type(
+                value, CONFIG_KEYS.get(key, str), f"{source}: profiles.{name}.{key}"
+            )
         if (
             "reasoning_effort" in body
             and body["reasoning_effort"] not in REASONING_LEVELS
@@ -623,7 +639,8 @@ def _load_single(path: Path, label: str) -> dict:
 
     # Re-attach profiles if present
     if profiles is not None:
-        _validate_profiles(profiles, label)
+        # A file may hold only part of a profile that another file completes, so the kind of each profile is only checked after merging.
+        _validate_profiles(profiles, label, PROFILE_KEYS | ACP_PROFILE_KEYS)
         known["profiles"] = profiles
 
     # Re-attach active_profile if present
@@ -1086,20 +1103,40 @@ def load_config(base_dir: Path) -> dict:
                 profiles_merged[name].update(body)
             else:
                 profiles_merged[name] = dict(body)
-    if profiles_merged:
-        for name, body in profiles_merged.items():
-            if "provider" not in body:
+    acp_profiles: dict[str, dict] = {}
+    for name, body in list(profiles_merged.items()):
+        if "acp_agent" in body:
+            unsupported = sorted(set(body) - ACP_PROFILE_KEYS)
+            if unsupported:
                 raise ConfigError(
-                    f"profiles.{name}: 'provider' is required "
-                    f"(after merging global and project config)"
+                    f"profiles.{name} starts an ACP agent, so it can't also set "
+                    f"{', '.join(unsupported)} (after merging global and project config)"
                 )
+            acp_profiles[name] = profiles_merged.pop(name)
+        elif "provider" not in body:
+            raise ConfigError(
+                f"profiles.{name}: 'provider' is required "
+                f"(after merging global and project config)"
+            )
+        elif "acp_mode" in body:
+            raise ConfigError(
+                f"profiles.{name}: 'acp_mode' only works in a profile with 'acp_agent'"
+            )
+    if profiles_merged:
         merged["profiles"] = profiles_merged
+    if acp_profiles:
+        merged["acp_profiles"] = acp_profiles
 
     check_routing_profiles(merged.get("routing_profiles"), profiles_merged)
 
     # active_profile: project wins over global
     active_profile = project_active_profile or global_active_profile
     if active_profile is not None:
+        if active_profile in acp_profiles:
+            raise ConfigError(
+                f"active_profile can't point to the ACP profile {active_profile!r}. "
+                f"Start it with --profile {active_profile} instead."
+            )
         merged["active_profile"] = active_profile
         if project_active_profile:
             merged["_active_profile_source"] = "via project config"
@@ -1401,6 +1438,7 @@ def config_to_session_kwargs(config: dict) -> dict:
         "approved_buckets",
         "oneshot_commands",
         "audit",
+        "acp_profiles",
         "_active_profile_source",
     }
     for key, value in config.items():
