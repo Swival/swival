@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import queue
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from swival.acp_client import (
     _handle_local_command,
     _prompt_permission_interactive,
     _run_turn,
+    _TurnView,
     run_acp_client,
 )
 from swival.acp_types import (
@@ -29,6 +32,9 @@ from swival.acp_types import (
     PERM_REJECT_ONCE,
     STOP_CANCELLED,
     STOP_END_TURN,
+    TOOL_STATUS_COMPLETED,
+    TOOL_STATUS_FAILED,
+    UPDATE_PLAN,
     UPDATE_TOOL_CALL,
     UPDATE_TOOL_CALL_UPDATE,
     JsonRpcRequest,
@@ -432,6 +438,177 @@ class TestAcpRpcClient:
         assert {"event": "session/close", "sessionId": "sess-1"} in read_events(
             event_log
         )
+
+
+@pytest.fixture
+def repl_backend(monkeypatch):
+    """A real REPL front end installed as the live display backend."""
+    from conftest import styled_console
+    from swival import fmt
+    from swival.repl_ui import ReplUI
+
+    monkeypatch.setattr(fmt, "_console", styled_console(io.StringIO()))
+    ui = ReplUI(has_conversation=lambda: False)
+    fmt.set_live_backend(ui)
+    yield ui
+    fmt.set_live_backend(None)
+
+
+def _shown(ui) -> str:
+    from rich.text import Text
+    from swival.repl_ui import _render_ansi
+
+    (slot,) = ui.slots()
+    return Text.from_ansi(_render_ansi(slot.render(80, 5), 80)).plain
+
+
+def _tool_call(tc_id: str, title: str, **extra) -> dict:
+    return {
+        "sessionUpdate": UPDATE_TOOL_CALL,
+        "toolCallId": tc_id,
+        "title": title,
+        **extra,
+    }
+
+
+def _tool_done(tc_id: str) -> dict:
+    return {
+        "sessionUpdate": UPDATE_TOOL_CALL_UPDATE,
+        "toolCallId": tc_id,
+        "status": TOOL_STATUS_COMPLETED,
+    }
+
+
+class TestTurnView:
+    def test_spinner_follows_plan_and_tool_updates(self, monkeypatch):
+        from conftest import styled_console
+        from swival import fmt
+
+        events: list[tuple[str, tuple]] = []
+
+        class _Backend:
+            def __getattr__(self, name):
+                @contextlib.contextmanager
+                def display(*args):
+                    events.append((name, args[:2]))
+                    yield lambda *_a, **_kw: None
+
+                return display
+
+        monkeypatch.setattr(fmt, "_console", styled_console(io.StringIO()))
+        fmt.set_live_backend(_Backend())
+        try:
+            with _TurnView(
+                verbose=False,
+                show_thinking=False,
+                live=True,
+                prompt_text="fix auth bug",
+            ) as view:
+                assert events[-1] == (
+                    "input_marquee_then_spinner",
+                    ("fix auth bug", "Thinking"),
+                )
+                view.on_update({"sessionUpdate": UPDATE_PLAN, "entries": []})
+                assert events[-1] == ("llm_spinner", ("Thinking",))
+                view.on_update(_tool_call("tc-1", "Read (notes.md)"))
+                assert events[-1] == ("step_spinner", ("Running Read (notes.md)",))
+                view.on_update(_tool_done("tc-1"))
+                assert events[-1] == ("llm_spinner", ("Thinking",))
+                view.on_chunk("answer", "Done.")
+                assert events[-1][0] == "stream_channels"
+        finally:
+            fmt.set_live_backend(None)
+
+    def test_tool_title_survives_spinner_phase_change(self, repl_backend, monkeypatch):
+        from swival import fmt
+
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+        with _TurnView(verbose=False, show_thinking=False, live=True) as view:
+            view.on_update(_tool_call("tc-1", "Read (notes.md)"))
+            (slot,) = repl_backend.slots()
+            for age in (0.0, 5.0):
+                slot.started = time.monotonic() - age
+                shown = _shown(repl_backend)
+                assert "Running Read (notes.md)" in shown
+                assert "Thinking" not in shown and "Reasoning" not in shown
+
+    def test_odd_tool_status_does_not_break_the_turn(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=False, live=True) as view:
+            view.on_update(_tool_call("tc-1", "Read notes", status=["odd"]))
+            assert "Running Read notes" in _shown(repl_backend)
+
+    def test_tools_reported_already_finished_never_show_as_running(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=True, live=True) as view:
+            for status in (TOOL_STATUS_COMPLETED, TOOL_STATUS_FAILED):
+                view.on_update(_tool_call(status, "Read notes", status=status))
+                shown = _shown(repl_backend)
+                assert "Running Read notes" not in shown and "Thinking" in shown
+
+    def test_reasoning_from_before_a_tool_call_is_dropped(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=True, live=True) as view:
+            view.on_chunk("reasoning", "Old pre-tool reasoning.")
+            assert "Old pre-tool reasoning." in _shown(repl_backend)
+            view.on_update(_tool_call("tc-live", "Read (notes.md)"))
+            shown = _shown(repl_backend)
+            assert "Old pre-tool reasoning." not in shown
+            assert "Running Read (notes.md)" in shown
+            view.on_update(_tool_done("tc-live"))
+            assert "Thinking" in _shown(repl_backend)
+            view.on_chunk("answer", "Final answer.")
+            shown = _shown(repl_backend)
+            assert "Final answer." in shown and "Old pre-tool reasoning." not in shown
+
+    def test_late_title_update_does_not_revive_a_finished_tool(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=False, live=True) as view:
+            view.on_update(_tool_call("tc-1", "Read notes"))
+            view.on_update(_tool_done("tc-1"))
+            view.on_update(
+                {
+                    "sessionUpdate": UPDATE_TOOL_CALL_UPDATE,
+                    "toolCallId": "tc-1",
+                    "title": "Read notes again",
+                }
+            )
+            assert "Running" not in _shown(repl_backend)
+
+    def test_progress_on_a_running_tool_keeps_its_reasoning(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=True, live=True) as view:
+            view.on_update(_tool_call("tc-1", "Read notes"))
+            view.on_chunk("reasoning", "Looking at the notes. ")
+            view.on_update(
+                {
+                    "sessionUpdate": UPDATE_TOOL_CALL_UPDATE,
+                    "toolCallId": "tc-1",
+                    "status": "in_progress",
+                }
+            )
+            view.on_chunk("reasoning", "Still going.")
+            assert "Looking at the notes. Still going." in _shown(repl_backend)
+
+    def test_plan_update_keeps_the_reasoning_stream(self, repl_backend):
+        with _TurnView(verbose=False, show_thinking=True, live=True) as view:
+            view.on_chunk("reasoning", "Earlier reasoning. ")
+            view.on_update(
+                {
+                    "sessionUpdate": UPDATE_PLAN,
+                    "entries": [{"status": "in_progress", "content": "step"}],
+                }
+            )
+            assert "Earlier reasoning." in _shown(repl_backend)
+            view.on_chunk("reasoning", "More reasoning.")
+            assert "Earlier reasoning. More reasoning." in _shown(repl_backend)
+
+    def test_tool_finishing_after_the_answer_started_keeps_the_stream(
+        self, repl_backend
+    ):
+        with _TurnView(verbose=False, show_thinking=True, live=True) as view:
+            view.on_update(_tool_call("tc-late", "Read notes", status="in_progress"))
+            view.on_chunk("answer", "Here are the results.")
+            view.on_update(_tool_done("tc-late"))
+            shown = _shown(repl_backend)
+            assert "Here are the results." in shown and "Thinking" not in shown
+            view.on_chunk("answer", " More details.")
+            assert "Here are the results. More details." in _shown(repl_backend)
 
 
 class TestPermissionPromptAndCommands:

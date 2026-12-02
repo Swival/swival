@@ -81,6 +81,10 @@ def set_live_backend(backend) -> None:
     _live_backend = backend
 
 
+def has_live_backend() -> bool:
+    return _live_backend is not None
+
+
 def _live_display(fn):
     """Route a transient display to the right renderer.
 
@@ -543,30 +547,60 @@ _INPUT_MARQUEE_SEPARATOR = "   ·   "
 MARQUEE_FRAME_SECONDS = 0.06
 
 
+def _clip_cells(text: str, cells: int) -> str:
+    """The longest start of *text* that fits in *cells* terminal cells."""
+    used = 0
+    for i, ch in enumerate(text):
+        used += cell_len(ch)
+        if used > cells:
+            return text[:i]
+    return text
+
+
+def _marquee_window(text: str, offset: int, cells: int) -> str:
+    """What a marquee scrolling *text* by *offset* characters shows in *cells* cells."""
+    base = text + _INPUT_MARQUEE_SEPARATOR
+    start = offset % len(base)
+    repeats = math.ceil((start + cells) / len(base)) + 1
+    return _clip_cells((base * repeats)[start:], cells)
+
+
+def _append_glow(
+    line: Text,
+    chars: str,
+    *,
+    spread: float,
+    shift: float,
+    band: float,
+    radius: float,
+    base: float = 0.0,
+    gain: float = 0.85,
+    bold_above: float = -1.0,
+) -> None:
+    """Append *chars* colored along the gradient, lit up toward white around index *band*."""
+    span = max(len(chars) - 1, 1)
+    for i, ch in enumerate(chars):
+        glow = max(0.0, 1.0 - abs(i - band) / radius)
+        glow *= glow
+        style = glow_style(
+            (i / span) * spread + shift, base + glow * gain, glow > bold_above
+        )
+        line.append(ch, style=style)
+
+
 def _input_marquee_text(text: str, offset: int, width: int) -> Text:
     flat = " ".join(text.split()) or "Thinking"
-    base = flat + _INPUT_MARQUEE_SEPARATOR
     content_width = max(width - len(_INPUT_MARQUEE_PREFIX), 20)
-    start = offset % len(base)
-    repeats = math.ceil((start + content_width) / len(base)) + 1
-    tiled = base * repeats
-    # The budget is in cells; wide characters take two.
-    visible = ""
-    used = 0
-    for ch in tiled[start:]:
-        w = cell_len(ch)
-        if used + w > content_width:
-            break
-        visible += ch
-        used += w
-
     line = Text(_INPUT_MARQUEE_PREFIX, style="bold cyan")
-    band = (offset * 1.4) % (content_width + 24) - 12
-    for i, ch in enumerate(visible):
-        glow = max(0.0, 1.0 - abs(i - band) / 9.0)
-        glow *= glow
-        r, g, b = _blend_white(0, 200, 220, glow)
-        line.append(ch, style=Style(color=f"rgb({r},{g},{b})", bold=glow > 0.4))
+    _append_glow(
+        line,
+        _marquee_window(flat, offset, content_width),
+        spread=0.65,
+        shift=offset * 0.02,
+        band=(offset * 1.4) % (content_width + 24) - 12,
+        radius=9.0,
+        bold_above=0.35,
+    )
     return line
 
 
@@ -699,6 +733,8 @@ def _wrap_to_rows(line: str, width: int) -> list[str]:
 
     if not line:
         return [""]
+    if width >= 1 and line.isascii() and line.isprintable():
+        return [line[i : i + width] for i in range(0, len(line), width)]
     rows: list[str] = []
     cur: list[str] = []
     cur_w = 0
@@ -736,6 +772,15 @@ def _collapse_blank_rows(rows: list[str]) -> list[str]:
     return out
 
 
+def _wrap_to_content_rows(text: str, width: int) -> list[str]:
+    """Wrap *text* into visual rows at *width* with blank runs collapsed."""
+    width = max(width, 1)
+    rows: list[str] = []
+    for line in terminal_safe_text(text).split("\n"):
+        rows.extend(_wrap_to_rows(line, width))
+    return _collapse_blank_rows(rows)
+
+
 def _wrap_and_tail(text: str, width: int, height: int) -> list[str]:
     """Return the last *height* visual rows of *text*, wrapped at *width*.
 
@@ -748,12 +793,7 @@ def _wrap_and_tail(text: str, width: int, height: int) -> list[str]:
     This is the wrapping/tailing half of the streaming display, kept free of
     styling so per-channel renderers can apply their own styles to the rows.
     """
-    width = max(width, 1)
-    rows: list[str] = []
-    for line in terminal_safe_text(text).split("\n"):
-        rows.extend(_wrap_to_rows(line, width))
-    rows = _collapse_blank_rows(rows)
-    return rows[-max(height, 1) :]
+    return _wrap_to_content_rows(text, width)[-max(height, 1) :]
 
 
 def _tail_to_viewport(text: str, width: int, height: int) -> Text:
@@ -765,6 +805,51 @@ def _tail_to_viewport(text: str, width: int, height: int) -> Text:
 # small tail above the answer so a long chain of thought can't crowd out the
 # reply the user is actually waiting for.
 _THINK_TAIL_ROWS = 3
+
+
+def compose_stream_rows(
+    reasoning: list[str], answer: list[str], activity: list[str], height: int
+) -> Text:
+    """Same layout as :func:`render_stream_channels`, for rows that are already wrapped."""
+    height = max(height, 1)
+    if not reasoning and not activity:
+        return Text("\n".join(answer[-height:]), style="dim")
+
+    if answer or reasoning:
+        activity_max = 0 if height <= 1 else (1 if height <= 3 else 2)
+    else:
+        activity_max = min(2, height)
+    activity_rows = activity[-activity_max:] if activity_max else []
+    body = height - len(activity_rows)
+
+    think_header = False
+    think_rows: list[str] = []
+    if reasoning and body > 0:
+        if answer:
+            if body >= 3:
+                think_header = True
+                think_rows = reasoning[-min(_THINK_TAIL_ROWS, body - 2) :]
+        elif body >= 2:
+            think_header = True
+            think_rows = reasoning[-(body - 1) :]
+        else:
+            think_rows = reasoning[-1:]
+
+    answer_budget = body - len(think_rows) - (1 if think_header else 0)
+    answer_rows = answer[-answer_budget:] if answer_budget > 0 else []
+
+    lines: list[tuple[str, str]] = []
+    if think_header:
+        lines.append(("thinking…", "dim italic"))
+    lines += [(row, "dim italic") for row in think_rows]
+    lines += [(row, "") for row in answer_rows]
+    lines += [(row, "dim") for row in activity_rows]
+    text = Text()
+    for i, (row, style) in enumerate(lines):
+        if i:
+            text.append("\n")
+        text.append(row, style=style)
+    return text
 
 
 def render_stream_channels(
@@ -780,53 +865,12 @@ def render_stream_channels(
     - reasoning only (answer not started): reasoning fills the viewport;
     - answer present: the answer takes most rows, reasoning keeps a short tail.
     """
-    width = max(width, 1)
-    height = max(height, 1)
-    reasoning = reasoning or ""
-    answer = answer or ""
-    activity = activity or ""
-    has_r = bool(reasoning.strip())
-    has_a = bool(answer.strip())
-    has_v = bool(activity.strip())
-
-    if not has_r and not has_v:
-        return _tail_to_viewport(answer, width, height)
-
-    activity_rows = _wrap_and_tail(activity, width, min(2, height)) if has_v else []
-    body = max(height - len(activity_rows), 1)
-
-    if has_r:
-        header = 1
-        if has_a:
-            think_budget = min(_THINK_TAIL_ROWS, max(body - header - 1, 1))
-        else:
-            think_budget = max(body - header, 1)
-        think_rows = _wrap_and_tail(reasoning, width, think_budget)
-    else:
-        think_rows = []
-
-    answer_budget = body - len(think_rows) - (1 if has_r else 0)
-    answer_rows = _wrap_and_tail(answer, width, max(answer_budget, 1)) if has_a else []
-
-    text = Text()
-    first = True
-
-    def _emit(row: str, style: str) -> None:
-        nonlocal first
-        if not first:
-            text.append("\n")
-        text.append(row, style=style)
-        first = False
-
-    if has_r:
-        _emit("thinking…", "dim italic")
-        for row in think_rows:
-            _emit(row, "dim italic")
-    for row in answer_rows:
-        _emit(row, "")
-    for row in activity_rows:
-        _emit(row, "dim")
-    return text
+    # Blank channels stay hidden, even when all they hold is a stray control character.
+    rows = [
+        _wrap_to_content_rows(s, width) if s and s.strip() else []
+        for s in (reasoning, answer, activity)
+    ]
+    return compose_stream_rows(*rows, height)
 
 
 @_live_display
@@ -1618,6 +1662,25 @@ def _blend_white(r: int, g: int, b: int, w: float) -> tuple[int, int, int]:
         int(g + (255 - g) * w),
         int(b + (255 - b) * w),
     )
+
+
+# prompt_toolkit keeps every style it has drawn for the rest of the session, so animated colors are snapped to a fixed set.
+_GLOW_HUES = 48
+_GLOW_LEVELS = 16
+
+
+@functools.lru_cache(maxsize=None)
+def _glow_style_step(hue: int, level: int, bold: bool) -> Style:
+    r, g, b = _lerp_color(_GRADIENT_STOPS, hue / _GLOW_HUES)
+    r, g, b = _blend_white(r, g, b, level / _GLOW_LEVELS)
+    return Style(color=f"rgb({r},{g},{b})", bold=bold)
+
+
+def glow_style(position: float, white: float = 0.0, bold: bool = False) -> Style:
+    """Gradient color at *position* (wrapping around), lightened toward white by *white* in [0, 1]."""
+    hue = min(int((position % 1.0) * _GLOW_HUES), _GLOW_HUES - 1)
+    level = round(min(max(white, 0.0), 1.0) * _GLOW_LEVELS)
+    return _glow_style_step(hue, level, bold)
 
 
 def _logo_cell_color(row_idx: int, col_idx: int) -> tuple[int, int, int]:

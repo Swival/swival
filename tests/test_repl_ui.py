@@ -1,6 +1,7 @@
 """Tests for the REPL front end: output routing, queueing, interrupts,
 suspension and the status region."""
 
+import collections
 import contextlib
 import io
 import queue
@@ -20,6 +21,7 @@ from swival import fmt
 from swival.repl_ui import (
     ReplEvent,
     ReplUI,
+    _BorderControl,
     _CommandSlot,
     _interrupt_main_thread,
     _is_exit_command,
@@ -92,6 +94,65 @@ class _FakeSession:
 
 def _make_ui(session, *, conversation=False):
     return ReplUI(session, has_conversation=lambda: conversation)
+
+
+@pytest.fixture
+def animated(monkeypatch):
+    monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+    monkeypatch.setattr(fmt, "_console", styled_console(io.StringIO()))
+
+
+def _plain(renderable, width: int = 80) -> str:
+    return Text.from_ansi(_render_ansi(renderable, width)).plain
+
+
+def _lines_text(lines) -> str:
+    return "\n".join("".join(text for _style, text in line) for line in lines)
+
+
+def _in_real_app(monkeypatch, tmp_path, cols: int, rows: int, body):
+    """Call body(ui, draw) inside a real prompt session of cols x rows.
+
+    draw() lays out the whole screen and returns its rows as plain text.
+    """
+    import asyncio
+
+    from prompt_toolkit.application.current import set_app
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+    from prompt_toolkit.layout.screen import Screen, WritePosition
+
+    async def run():
+        ui = ReplUI(
+            has_conversation=lambda: False,
+            toolbar_fragments=lambda: [("class:bottom-toolbar", " ctx 4%")],
+        )
+        ui.build_session(
+            history_path=str(tmp_path / ".swival" / "hist"), completer=None
+        )
+        app = ui._session.app
+        app.loop = asyncio.get_running_loop()
+        app.renderer._last_size = Size(rows=rows, columns=cols)
+        app.renderer._min_available_height = rows
+        monkeypatch.setattr(ui, "_terminal_size", lambda: (cols, rows))
+
+        def draw() -> list[str]:
+            screen = Screen()
+            app.layout.container.write_to_screen(
+                screen, MouseHandlers(), WritePosition(0, 0, cols, rows), "", True, None
+            )
+            return [
+                "".join(screen.data_buffer[y][x].char for x in range(cols))
+                for y in range(rows)
+            ]
+
+        try:
+            with set_app(app):
+                return body(ui, draw)
+        finally:
+            await app.cancel_and_wait_for_background_tasks()
+
+    return asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -544,25 +605,36 @@ class TestRendering:
         assert "line 9" in text
         assert "line 0" not in text
 
-    def test_live_fragments_include_queued_lines(self):
+    def test_stream_slot_draws_one_snapshot_while_the_agent_updates_it(self):
+        slot = _StreamSlot()
+        slot.update(answer="first")
+        wrap = slot._rows
+
+        def cleared_midway(*args):
+            slot.update()
+            return wrap(*args)
+
+        slot._rows = cleared_midway
+        assert "first" in _lines_text(slot.render_lines(80, 3))
+
+    def test_live_lines_include_queued_lines(self):
         ui = _make_ui(_FakeSession([]))
         ui.set_busy(True)
         ui._submit("first queued")
         ui._submit("second queued")
-        fragments = ui.live_fragments(80, 24, 4)
-        text = "".join(t for _s, t in fragments)
+        text = _lines_text(ui.live_lines(80, 24, 4))
         assert "queued" in text
         assert "first queued" in text
         assert "second queued" in text
 
-    def test_live_fragments_tolerate_slot_failure(self):
+    def test_live_lines_tolerate_slot_failure(self):
         class _Broken(_SpinnerSlot):
             def render(self, width, budget):
                 raise RuntimeError("boom")
 
         ui = _make_ui(_FakeSession([]))
         with ui._slot(_Broken("x")):
-            assert ui.live_fragments(80, 24, 4) == []
+            assert ui.live_lines(80, 24, 4) == []
 
     def test_toolbar_flash_overrides_fragments(self):
         ui = ReplUI(
@@ -619,6 +691,250 @@ class TestRendering:
         assert ui.flash_text() == "blink"
         time.sleep(0.1)
         assert ui.flash_text() is None
+
+    def test_perimeter_border_varies_across_cells_and_sides(self, monkeypatch):
+        from prompt_toolkit.formatted_text.utils import fragment_list_width
+
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+        ui = _make_ui(_FakeSession([]))
+        idle_top = ui._border_row_fragments("top", 60)
+        assert idle_top == [("class:frame.border", "╭" + ("─" * 58) + "╮")]
+
+        ui.set_busy(True)
+        ui._frame_width = 60
+        ui._frame_inner_height = 3
+        for side, corners in (("top", "╭╮"), ("bottom", "╰╯")):
+            row = ui._border_row_fragments(side, 60)
+            text = "".join(t for _s, t in row)
+            assert fragment_list_width(row) == 60
+            assert text[0] + text[-1] == corners
+            assert len({s for s, _t in row}) > 5
+        for side in ("left", "right"):
+            column = ui._border_col_fragments(side, 3)
+            assert [cell[0][1] for cell in column] == ["│"] * 3
+
+    def test_top_border_shows_streaming_badge_when_stream_active(self, monkeypatch):
+        from prompt_toolkit.formatted_text.utils import fragment_list_width
+
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+        ui = _make_ui(_FakeSession([]))
+        ui.set_busy(True)
+
+        def top(width):
+            row = ui._border_row_fragments("top", width)
+            assert fragment_list_width(row) == width
+            return "".join(t for _s, t in row)
+
+        with ui.stream_channels() as update:
+            assert "streaming" not in top(80)
+            update(answer="Here is the fix.")
+            text = top(80)
+            assert text[0] + text[-1] == "╭╮" and "streaming ·" in text
+            assert "streaming" not in top(24)
+
+    def test_prompt_message_pulses_when_busy_with_animations(self, monkeypatch):
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+        ui = _make_ui(_FakeSession([]))
+        assert ui.prompt_message() == [("class:prompt", fmt.PROMPT_SYMBOL)]
+
+        ui.set_busy(True)
+        seen = set()
+        for delta in (0.0, 0.3, 0.7, 1.1):
+            ui._busy_since = time.monotonic() - delta
+            ((style, symbol),) = ui.prompt_message()
+            assert symbol == fmt.PROMPT_SYMBOL
+            assert style.startswith("class:prompt.busy class:prompt.pulse.s")
+            seen.add(style)
+        assert len(seen) > 1
+
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: False)
+        assert ui.prompt_message() == [("class:prompt.busy", fmt.PROMPT_SYMBOL)]
+
+    def test_spinner_shows_phase_wave_prompt_and_timer(self, animated):
+        slot = _SpinnerSlot(
+            "Thinking (turn 1/5)", preview="refactor auth middleware", delay=4.0
+        )
+        first = _plain(slot.render(90, 5), 90)
+        assert "Thinking (turn 1/5)" in first
+        assert "refactor auth middleware" in first
+        assert any(ch in first for ch in "▁▂▃▄▅▆▇█")
+
+        slot.started = time.monotonic() - 4.5
+        later = _plain(slot.render(90, 5), 90)
+        assert "Reasoning (turn 1/5)" in later
+        assert "refactor auth middleware" in later
+
+    def test_prompt_preview_wins_over_decorations_when_narrow(self, animated):
+        slot = _SpinnerSlot(
+            "Thinking (turn 1/5)", preview="refactor auth middleware", delay=4.0
+        )
+        for width in (50, 55):
+            rendered = _plain(slot.render(width, 5), width)
+            assert "refactor auth middleware" in rendered
+            assert not any(ch in rendered for ch in "▁▂▃▄▅▆▇█")
+        rendered = _plain(slot.render(25, 5), 25)
+        assert "refactor auth" in rendered and len(rendered) <= 25
+
+        short = _SpinnerSlot("Thinking (turn 1/5)", preview="hello", delay=4.0)
+        for width in range(15, 70):
+            assert "hello" in _plain(short.render(width, 5), width), width
+
+    def test_fallback_busy_bar_shows_when_no_slots_active(self, animated, monkeypatch):
+        ui = _make_ui(_FakeSession([]))
+        ui.set_busy(True)
+        assert ui.live_visible() is False
+
+        ui._busy_since = time.monotonic() - 0.5
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: False)
+        assert ui.live_visible() is False
+        monkeypatch.setattr(fmt, "animations_enabled", lambda: True)
+        assert ui.live_visible() is True
+        assert "Thinking" in _lines_text(ui.live_lines(80, 24, 4))
+
+        ui._submit("first queued")
+        ui._submit("second queued")
+        text = _lines_text(ui.live_lines(80, 24, 4, status_rows=2))
+        assert "Thinking" in text and "first queued" in text
+        assert "second queued" not in text
+
+    def test_fallback_busy_bar_yields_to_editor_in_short_terminal(
+        self, animated, monkeypatch, tmp_path
+    ):
+        def body(ui, draw):
+            ui._session.default_buffer.reset(Document("typing here"))
+            ui.set_busy(True)
+            ui._busy_since = time.monotonic() - 1.0
+            assert ui.live_visible() is False
+            assert ui.live_lines(60, 4, 4) == []
+            assert any("typing here" in row for row in draw())
+            with ui.llm_spinner("Thinking"):
+                assert ui.live_visible() is True
+                assert any("typing here" in row for row in draw())
+
+        _in_real_app(monkeypatch, tmp_path, 60, 4, body)
+
+    def test_status_pane_tails_stream_to_allocated_height(
+        self, animated, monkeypatch, tmp_path
+    ):
+        def body(ui, draw):
+            draft = "\n".join(f"draft {i}" for i in range(1, 6))
+            ui._session.default_buffer.reset(Document(draft))
+            ui.set_busy(True)
+            with ui.stream_channels() as update:
+                update(answer="\n".join(f"line {i}" for i in range(10)))
+                return draw()
+
+        rows = _in_real_app(monkeypatch, tmp_path, 50, 9, body)
+        assert "line 9" in rows[0] and "line 7" not in rows[0]
+        for i in range(1, 6):
+            assert any(f"draft {i}" in row for row in rows)
+
+    def test_one_row_status_keeps_latest_answer_and_steering_first(
+        self, animated, monkeypatch, tmp_path
+    ):
+        def body(ui, draw):
+            ui._session.default_buffer.reset(Document("draft"))
+            with ui.turn():
+                with ui.stream_channels() as update:
+                    update(
+                        answer="earlier\nlatest answer", activity="tool args arrived"
+                    )
+                    answer_row = draw()[0]
+                    assert ui.steer("fix first")
+                    ui._submit("run later")
+                    steered_rows = [draw()[0]]
+                steered_rows.append(draw()[0])
+            return answer_row, steered_rows
+
+        answer_row, steered_rows = _in_real_app(monkeypatch, tmp_path, 45, 5, body)
+        assert "latest answer" in answer_row
+        assert "tool args arrived" not in answer_row
+        for row in steered_rows:
+            assert "next" in row and "fix first" in row
+            assert "queued" not in row and "run later" not in row
+
+    def test_empty_stream_slot_does_not_hide_queued_input(
+        self, animated, monkeypatch, tmp_path
+    ):
+        def body(ui, draw):
+            ui._session.default_buffer.reset(Document("draft"))
+            with ui.turn(), ui.stream_channels():
+                ui._submit("first queued")
+                ui._submit("second queued")
+                return draw()
+
+        rows = _in_real_app(monkeypatch, tmp_path, 60, 6, body)
+        assert "first queued" in rows[0]
+        assert "second queued" in rows[1]
+
+    def test_wrapped_placeholder_yields_to_stream_while_typed_wrap_keeps_priority(
+        self, animated, monkeypatch, tmp_path
+    ):
+        def body(ui, draw):
+            with ui.turn(), ui.stream_channels() as update:
+                update(answer="\n".join(f"stream {i}" for i in range(10)))
+                empty_rows = draw()
+                ui._session.default_buffer.reset(Document("typed " * 10))
+                return empty_rows, draw()
+
+        empty_rows, typed_rows = _in_real_app(monkeypatch, tmp_path, 40, 5, body)
+        assert "stream 9" in empty_rows[0]
+        assert any("Enter queues" in row for row in empty_rows)
+        assert not any("stream 9" in row for row in typed_rows)
+        assert sum("typed" in row for row in typed_rows) == 2
+
+    def test_unchanged_stream_is_wrapped_and_rendered_once(
+        self, animated, monkeypatch, tmp_path
+    ):
+        import swival.repl_ui as repl_ui_mod
+
+        calls = collections.Counter()
+
+        def count(module, name):
+            original = getattr(module, name)
+
+            def counted(*args):
+                calls[name] += 1
+                return original(*args)
+
+            monkeypatch.setattr(module, name, counted)
+
+        count(fmt, "_wrap_to_content_rows")
+        count(repl_ui_mod, "_render_ansi")
+        paragraph = "Streaming words wrap cleanly across a narrow terminal. " * 20
+        answer = "\n\n".join([paragraph] * 50) + "\nlast line"
+
+        def body(ui, draw):
+            # A one-line draft that wraps changes the height the status pane gets.
+            ui._session.default_buffer.reset(Document("d" * 215))
+            with ui.turn(), ui.stream_channels() as update:
+                update(answer=answer)
+                calls.clear()
+                top = draw()[0]
+                first = dict(calls)
+                calls.clear()
+                draw()
+                return top, first, dict(calls)
+
+        top, first, second = _in_real_app(monkeypatch, tmp_path, 50, 9, body)
+        assert "last line" in top
+        assert first == {"_wrap_to_content_rows": 1, "_render_ansi": 1}
+        assert second == {}
+
+    def test_graft_installs_border_controls_on_real_prompt_session(self, tmp_path):
+        from prompt_toolkit.layout import Window
+        from prompt_toolkit.layout.layout import walk
+
+        ui = ReplUI(has_conversation=lambda: False)
+        ui.build_session(
+            history_path=str(tmp_path / ".swival" / "hist"), completer=None
+        )
+        sides = {
+            c.content._side
+            for c in walk(ui._session.app.layout.container)
+            if isinstance(c, Window) and isinstance(c.content, _BorderControl)
+        }
+        assert sides == {"top", "bottom", "left", "right"}
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +1031,75 @@ class TestFmtBackend:
         out = Text.from_ansi(tty_console.file.getvalue()).plain
         assert "❯ first" in out
         assert "\n  second" in out
+
+    def test_quiet_repl_drives_live_backend_without_subagent_leak(
+        self, tty_console, monkeypatch, tmp_path
+    ):
+        from swival import agent
+        from swival.thinking import ThinkingState
+        from swival.todo import TodoState
+
+        (tmp_path / "notes.txt").write_text("private notes")
+        read_call = SimpleNamespace(
+            id="tc1",
+            function=SimpleNamespace(
+                name="read_file", arguments='{"file_path": "notes.txt"}'
+            ),
+        )
+        replies = iter(
+            [
+                SimpleNamespace(content=None, tool_calls=[read_call], role="assistant"),
+                SimpleNamespace(content="ok", tool_calls=None, role="assistant"),
+            ]
+        )
+        monkeypatch.setattr(agent, "call_llm", lambda *a, **kw: (next(replies), "stop"))
+        backend = _RecordingBackend()
+        fmt.set_live_backend(backend)
+
+        loop_kw = dict(
+            api_base="http://localhost:1234",
+            model_id="m",
+            max_turns=3,
+            max_output_tokens=100,
+            temperature=0.0,
+            top_p=None,
+            seed=None,
+            context_length=4096,
+            base_dir=str(tmp_path),
+            thinking_state=ThinkingState(verbose=False),
+            todo_state=TodoState(verbose=False),
+            resolved_commands={},
+            skills_catalog={},
+            skill_read_roots=[],
+            extra_write_roots=[],
+            verbose=False,
+            llm_kwargs={},
+        )
+        agent.run_agent_loop(
+            [{"role": "user", "content": "hello"}],
+            [],
+            repl_input_text="hello",
+            **loop_kw,
+        )
+        # The second turn waits with a plain spinner, so the file never scrolls by.
+        assert [name for name, _ in backend.calls] == [
+            "input_marquee_then_spinner",
+            "llm_spinner",
+        ]
+        assert "private notes" not in repr(backend.calls)
+        assert "Turn 1/" not in tty_console.file.getvalue()
+
+        backend.calls.clear()
+        replies = iter(
+            [SimpleNamespace(content="ok", tool_calls=None, role="assistant")]
+        )
+        agent.run_agent_loop(
+            [{"role": "user", "content": "sub"}],
+            [],
+            is_subagent=True,
+            **loop_kw,
+        )
+        assert backend.calls == []
 
 
 # ---------------------------------------------------------------------------

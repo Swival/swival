@@ -99,6 +99,15 @@ _OPTION_NOUNS = {"model": "model", "mode": "mode", "thought_level": "thinking le
 
 _PLAN_MARKERS = {"completed": "[x]", "in_progress": "[>]"}
 
+# Agents disagree on how to spell a cancelled tool call, so accept both.
+# A tuple, not a set, because a buggy agent may send a status that can't be hashed.
+_TOOL_DONE_STATUSES = (
+    TOOL_STATUS_COMPLETED,
+    TOOL_STATUS_FAILED,
+    "cancelled",
+    "canceled",
+)
+
 _CHUNK_CHANNELS = {
     UPDATE_AGENT_MESSAGE_CHUNK: "answer",
     UPDATE_AGENT_THOUGHT_CHUNK: "reasoning",
@@ -1321,18 +1330,26 @@ class _TurnView:
     Without live, nothing transient is drawn at all.
     """
 
-    def __init__(self, *, verbose: bool, show_thinking: bool, live: bool) -> None:
+    def __init__(
+        self,
+        *,
+        verbose: bool,
+        show_thinking: bool,
+        live: bool,
+        prompt_text: str = "",
+    ) -> None:
         self._verbose = verbose
         self._show_thinking = show_thinking
         self._live = live
+        self._prompt_text = prompt_text
         self._display = contextlib.ExitStack()
-        self._spinning = False
         self._stream: Callable[..., None] | None = None
         console = fmt.get_console()
         # Only the last screenful is visible, so a bounded tail is all the stream needs.
         self._tail_cap = max(console.width * console.height * 2, 8192)
         self._tails = {"reasoning": "", "answer": ""}
         self._tools: dict[str, tuple[str, float]] = {}
+        self._active_tools: dict[str, str] = {}
 
     def __enter__(self) -> _TurnView:
         self._spin()
@@ -1342,13 +1359,25 @@ class _TurnView:
         self._clear()
 
     def _spin(self) -> None:
-        if self._live:
+        if not self._live or self._stream is not None:
+            return
+        # The prompt marquee only plays on the first wait of the turn.
+        prompt, self._prompt_text = self._prompt_text, ""
+        if self._active_tools:
+            if len(self._active_tools) == 1:
+                label = f"Running {next(iter(self._active_tools.values()))}"
+            else:
+                label = f"Running {len(self._active_tools)} tools"
+            self._display.enter_context(fmt.step_spinner(label))
+        elif prompt:
+            self._display.enter_context(
+                fmt.input_marquee_then_spinner(prompt, "Thinking")
+            )
+        else:
             self._display.enter_context(fmt.llm_spinner("Thinking"))
-            self._spinning = True
 
     def _clear(self) -> None:
         self._display.close()
-        self._spinning = False
         self._stream = None
 
     def on_chunk(self, channel: str, text: str) -> None:
@@ -1367,16 +1396,44 @@ class _TurnView:
         kind = update.get("sessionUpdate")
         if kind not in (UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE, UPDATE_PLAN):
             return
-        if self._spinning:
-            self._clear()
-        if not self._verbose:
+        if kind == UPDATE_PLAN:
+            # A plan alone never interrupts a stream in progress.
+            if self._stream is None:
+                self._clear()
+            if self._verbose:
+                self._show_plan(update)
+            self._spin()
             return
-        if kind == UPDATE_TOOL_CALL:
-            self._tool_started(update)
-        elif kind == UPDATE_TOOL_CALL_UPDATE:
-            self._tool_updated(update)
-        else:
-            self._show_plan(update)
+
+        tc_id = str(update.get("toolCallId") or "")
+        done = update.get("status") in _TOOL_DONE_STATUSES
+        if done:
+            self._active_tools.pop(tc_id, None)
+        elif kind == UPDATE_TOOL_CALL:
+            if tc_id:
+                self._active_tools.setdefault(
+                    tc_id, str(update.get("title") or update.get("kind") or "tool")
+                )
+        elif tc_id in self._active_tools and update.get("title"):
+            # A late update must not bring a finished call back.
+            self._active_tools[tc_id] = str(update["title"])
+
+        # A tool finishing, or making progress while the answer streams, shouldn't interrupt it.
+        keep_stream = self._stream is not None and (
+            done or (kind == UPDATE_TOOL_CALL_UPDATE and bool(self._tails["answer"]))
+        )
+        if not keep_stream:
+            self._clear()
+            # A new tool call makes the earlier reasoning stale, a progress update doesn't.
+            if kind == UPDATE_TOOL_CALL:
+                self._tails["reasoning"] = ""
+        if self._verbose:
+            if kind == UPDATE_TOOL_CALL:
+                self._tool_started(update)
+            else:
+                self._tool_updated(update)
+        if not keep_stream:
+            self._spin()
 
     def ask_permission(self, params: dict) -> dict:
         # fmt.suspend_live() does not pause the spinner or the stream, so they come down for the prompt and the spinner returns afterwards.
@@ -1689,7 +1746,12 @@ def _run_turn(
 
     Returns the exit code of a one-shot run: 0 on success, 1 on error, 130 when cancelled.
     """
-    view = _TurnView(verbose=verbose, show_thinking=show_thinking, live=verbose or repl)
+    view = _TurnView(
+        verbose=verbose,
+        show_thinking=show_thinking,
+        live=verbose or repl,
+        prompt_text=text if repl else "",
+    )
     try:
         with view:
             result = client.prompt(

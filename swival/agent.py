@@ -11667,6 +11667,15 @@ def _run_agent_loop(
         provider_kwargs=_provider_extra_kwargs(llm_kwargs),
     )
 
+    # The REPL shows the waiting spinner even in quiet mode.
+    # Loops on worker threads, such as reviewers, must not draw over it.
+    _show_waiting = not is_subagent and (
+        verbose
+        or (
+            fmt.has_live_backend()
+            and threading.current_thread() is threading.main_thread()
+        )
+    )
     _is_tools_retry = False
     while turns < max_turns:
         turns += 1
@@ -11860,9 +11869,12 @@ def _run_agent_loop(
 
             if "command_tool_kwargs" in llm_kwargs:
                 llm_kwargs["command_tool_kwargs"]["outer_turn"] = turns
-            if verbose:
+            if _show_waiting:
                 _spinner_label = f"Thinking (turn {turns}/{max_turns})"
-                _mtext = repl_input_text or _marquee_text_for_turn(messages)
+                # Quiet mode keeps tool output off screen, and that includes the marquee.
+                _mtext = repl_input_text or (
+                    _marquee_text_for_turn(messages) if verbose else None
+                )
                 if _mtext:
                     _waiting_cm = fmt.input_marquee_then_spinner(_mtext, _spinner_label)
                 else:
@@ -12102,7 +12114,7 @@ def _run_agent_loop(
                         fmt.llm_spinner(
                             f"Thinking (turn {turns}/{max_turns}, compacted)"
                         )
-                        if verbose
+                        if _show_waiting
                         else nullcontext()
                     ) as _dismiss_waiting:
                         _llm_result = _call_turn_llm(

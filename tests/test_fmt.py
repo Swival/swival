@@ -362,6 +362,24 @@ class TestInputMarquee:
 
         assert len(line.plain) == 40
 
+    def test_animated_colors_come_from_a_bounded_set(self):
+        import random
+
+        rng = random.Random(7)
+        for _ in range(20000):
+            fmt.glow_style(rng.uniform(-50, 50), rng.uniform(-1, 2), rng.random() < 0.5)
+        limit = fmt._GLOW_HUES * (fmt._GLOW_LEVELS + 1) * 2
+        assert fmt._glow_style_step.cache_info().currsize <= limit
+
+    def test_marquee_uses_gradient_colors_across_line(self):
+        line = fmt._input_marquee_text("check the tests", offset=3, width=60)
+        colors = {
+            span.style.color
+            for span in line.spans
+            if isinstance(span.style, fmt.Style) and span.style.color is not None
+        }
+        assert len(colors) > 5
+
 
 class TestInputMarqueeThenSpinner:
     def test_no_output_when_not_terminal(self):
@@ -1316,7 +1334,17 @@ class TestRenderStreamChannels:
         out = fmt.render_stream_channels(
             "a\nb\nc", "d\ne\nf", " <tool>", width=10, height=1
         ).plain
-        assert isinstance(out, str)
+        assert out == "f"
+
+    def test_control_character_alone_does_not_show_a_channel(self):
+        out = fmt.render_stream_channels("\r", "answer", "", width=20, height=5)
+        assert out.plain == "answer"
+
+    def test_one_row_viewport_keeps_latest_answer_over_tool_activity(self):
+        out = fmt.render_stream_channels(
+            "", "earlier\nlatest answer", "tool args arrived", width=43, height=1
+        ).plain
+        assert out == "latest answer"
 
 
 class _TTYBuf(StringIO):

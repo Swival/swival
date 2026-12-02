@@ -17,6 +17,7 @@ import collections
 import contextlib
 import contextvars
 import io
+import math
 import os
 import signal
 import sys
@@ -26,11 +27,14 @@ from dataclasses import dataclass
 from typing import Callable
 
 from prompt_toolkit.formatted_text import ANSI
-from prompt_toolkit.formatted_text.utils import fragment_list_width
+from prompt_toolkit.formatted_text.utils import fragment_list_width, split_lines
 from prompt_toolkit.layout.containers import Container
+from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
+from rich.cells import cell_len
 from rich.progress_bar import ProgressBar
 from rich.spinner import Spinner
+from rich.style import Style as RichStyle
 from rich.table import Table
 from rich.text import Text
 
@@ -39,11 +43,12 @@ from ._msg import _trim_for_marquee
 from .input_commands import EXIT_COMMANDS
 from .input_dispatch import parse_input_line
 
-_TICK_SECONDS = 1 / 12
+_TICK_SECONDS = 1 / 20
 _FLASH_SECONDS = 3.0
 _INTERRUPT_DEBOUNCE = 0.5
 _STREAM_MIN_ROWS = 3
 _QUEUE_PREVIEW_CHARS = 60
+_FALLBACK_BUSY_DELAY = 0.08
 # Grace period for the UI thread to hand the terminal back. Only a thread
 # stuck inside prompt_toolkit can exhaust it; one that exits releases the wait.
 _PARK_TIMEOUT = 10.0
@@ -54,8 +59,33 @@ _BUSY_PLACEHOLDER = (
     "Ctrl-C interrupts."
 )
 _CONTINUATION = "  "
-_BORDER_STEPS = 24
-_BORDER_CYCLE_SECONDS = 3.0
+_BORDER_STEPS = 48
+_BORDER_CYCLE_SECONDS = 2.6
+_PROMPT_PULSE_STEPS = 16
+_PROMPT_PULSE_SECONDS = 1.8
+_WAVE_BLOCKS = "▁▂▃▄▅▆▇█"
+
+_COMET_KEYFRAMES: list[tuple[float, tuple[int, int, int]]] = [
+    (0.00, (214, 255, 248)),
+    (0.05, (32, 252, 214)),
+    (0.14, (0, 177, 255)),
+    (0.24, (77, 96, 255)),
+    (0.35, (176, 79, 255)),
+    (0.45, (240, 68, 184)),
+    (0.56, (92, 82, 126)),
+    (0.68, (64, 132, 184)),
+    (0.82, (82, 86, 112)),
+    (0.95, (118, 214, 236)),
+    (1.00, (214, 255, 248)),
+]
+
+_PROMPT_PULSE_STOPS: list[tuple[int, int, int]] = [
+    (255, 204, 92),
+    (255, 118, 158),
+    (32, 252, 214),
+    (0, 190, 255),
+    (255, 204, 92),
+]
 
 _REPL_SHIFT_ENTER_SEQUENCES = ("\x1b[27;2;13~", "\x1b[13;2u")
 # Alt+Enter and Ctrl+Enter as some terminals report them, read as Esc then Enter
@@ -67,19 +97,51 @@ _REPL_STEER_SEQUENCES = (
 )
 
 
-def _border_palette() -> dict:
-    """One style class per step of the border's breathing cycle.
+def _sample_keyframes(
+    keyframes: list[tuple[float, tuple[int, int, int]]], t: float
+) -> tuple[int, int, int]:
+    t = t % 1.0
+    for i in range(len(keyframes) - 1):
+        p0, c0 = keyframes[i]
+        p1, c1 = keyframes[i + 1]
+        if t <= p1:
+            span = max(p1 - p0, 1e-6)
+            local = (t - p0) / span
+            return (
+                int(c0[0] + (c1[0] - c0[0]) * local),
+                int(c0[1] + (c1[1] - c0[1]) * local),
+                int(c0[2] + (c1[2] - c0[2]) * local),
+            )
+    return keyframes[-1][1]
 
-    Keeping every color in a single constant Style lets the border animate by
-    swapping class names on the border windows, which prompt_toolkit diffs
-    cell by cell. Swapping Style objects instead would invalidate its screen
-    cache and repaint the whole prompt every frame.
+
+def _border_palette() -> dict:
+    """Style classes for the colors running around the border and the pulsing prompt symbol.
+
+    With every color in one constant Style, animating is just a matter of swapping class names, which prompt_toolkit redraws cell by cell.
+    Swapping Style objects instead would make it repaint the whole prompt on every frame.
     """
     palette = {}
     for step in range(_BORDER_STEPS):
-        r, g, b = fmt._lerp_color(fmt._TURN_GRADIENT, step / (_BORDER_STEPS - 1))
-        palette[f"frame.border.s{step}"] = f"#{r:02x}{g:02x}{b:02x}"
+        r, g, b = _sample_keyframes(_COMET_KEYFRAMES, step / _BORDER_STEPS)
+        bold = " bold" if step <= 2 or step >= _BORDER_STEPS - 1 else ""
+        palette[f"frame.border.s{step}"] = f"#{r:02x}{g:02x}{b:02x}{bold}"
+    for step in range(_PROMPT_PULSE_STEPS):
+        r, g, b = fmt._lerp_color(
+            _PROMPT_PULSE_STOPS, step / max(_PROMPT_PULSE_STEPS - 1, 1)
+        )
+        palette[f"prompt.pulse.s{step}"] = f"bold #{r:02x}{g:02x}{b:02x}"
     return palette
+
+
+_BORDER_CLASSES = tuple(
+    f"class:frame.border class:frame.border.s{step}" for step in range(_BORDER_STEPS)
+)
+
+
+def _border_class(u: float) -> str:
+    """Style for a border cell at position *u*, from 0 to 1, in the color cycle."""
+    return _BORDER_CLASSES[min(int(u * _BORDER_STEPS), _BORDER_STEPS - 1)]
 
 
 _BASE_STYLE = {
@@ -88,6 +150,7 @@ _BASE_STYLE = {
     "prompt.busy": "bold ansiyellow",
     "placeholder": "italic #6c7086",
     "frame.border": "#585b70",
+    "frame.badge": "#a6adc8",
     "bottom-toolbar": "noreverse",
     "bottom-toolbar.text": "#6c7086",
     "bottom-toolbar.key": "bold ansiyellow",
@@ -408,24 +471,181 @@ class _OutputRouter:
                 pass
 
 
-def _spinner_frame(name: str, style: str, elapsed: float) -> Text:
+def _spinner_frame(name: str, style: str | RichStyle, elapsed: float) -> Text:
     """The spinner glyph for ``elapsed`` seconds into a slot's life.
 
     Rich anchors a Spinner's animation clock on the first ``render()`` call,
     so a Spinner built fresh for every redraw would always show frame zero.
     Pinning the clock at zero makes the frame a pure function of ``elapsed``.
     """
-    spinner = Spinner(name, style=style, speed=1.5)
+    spinner = Spinner(name, style=style, speed=1.8)
     spinner.start_time = 0.0
     return spinner.render(elapsed)
 
 
-def _spinner_text(name: str, style: str, desc: str, elapsed: float) -> Text:
-    text = Text("  ")
-    text.append_text(_spinner_frame(name, style, elapsed))
-    text.append(f"  {desc}", style=style)
-    text.append(f"  {fmt.format_duration(elapsed)}", style="dim")
+def _spinner_style(elapsed: float, plain: str, animated: bool) -> str | RichStyle:
+    return fmt.glow_style(elapsed * 0.45, bold=True) if animated else plain
+
+
+def _append_shimmer(text: Text, label: str, elapsed: float) -> None:
+    fmt._append_glow(
+        text,
+        label,
+        spread=0.45,
+        shift=-elapsed * 0.35,
+        band=((elapsed / 1.6) % 1.0) * (len(label) + 10) - 5.0,
+        radius=4.5,
+    )
+
+
+def _append_wave(text: Text, elapsed: float, length: int) -> None:
+    span = max(length - 1, 1)
+    for i in range(length):
+        v = (
+            0.52 * math.sin(elapsed * 6.2 - i * 0.65)
+            + 0.33 * math.sin(elapsed * 3.7 + i * 0.45)
+            + 0.15 * math.cos(elapsed * 9.1 - i * 1.1)
+        )
+        norm = max(0.0, min(1.0, (v + 1.0) * 0.5))
+        idx = min(int(norm * len(_WAVE_BLOCKS)), len(_WAVE_BLOCKS) - 1)
+        style = fmt.glow_style((i / span) * 0.65 - elapsed * 0.4, norm * norm * 0.5)
+        text.append(_WAVE_BLOCKS[idx], style=style)
+
+
+def _append_preview_ticker(
+    text: Text,
+    preview: str,
+    elapsed: float,
+    max_cells: int,
+    *,
+    prominent: bool,
+    animated: bool,
+) -> None:
+    """Append the prompt preview, scrolling it when animated and it doesn't fit."""
+    if not preview or max_cells < 1:
+        return
+    if cell_len(preview) <= max_cells:
+        visible = preview
+    elif animated:
+        # Hold still for a moment so the start of the prompt can be read.
+        scroll_t = max(0.0, elapsed - 0.6)
+        offset = int(scroll_t / fmt.MARQUEE_FRAME_SECONDS)
+        visible = fmt._marquee_window(preview, offset, max_cells)
+    elif max_cells == 1:
+        visible = fmt._clip_cells(preview, 1)
+    else:
+        visible = fmt._clip_cells(preview, max_cells - 1) + "…"
+
+    if prominent and animated:
+        fmt._append_glow(
+            text,
+            visible,
+            spread=0.35,
+            shift=0.08,
+            band=((elapsed / 2.0) % 1.0) * (len(visible) + 14) - 7.0,
+            radius=6.0,
+            base=0.25,
+            gain=0.65,
+            bold_above=0.5,
+        )
+    else:
+        text.append(visible, style="dim")
+
+
+def _activity_bar(
+    name: str,
+    style: str,
+    desc: str,
+    elapsed: float,
+    width: int,
+    *,
+    preview: str = "",
+    preview_prominent: bool = False,
+) -> Text:
+    """One status line: spinner, label, a small wave, the prompt preview, and the timer on the right.
+
+    When a prominent preview runs out of room, the label's parenthesized tail goes first, then the timer, then the label itself.
+    """
+    animated = fmt.animations_enabled()
+    preview_cells = cell_len(preview)
+    min_preview = min(preview_cells, 14 if preview_prominent else 6)
+    timer = fmt.format_duration(elapsed)
+    reserve = len(timer) + (3 if width < 60 else 4)
+    head, paren, rest = desc.partition(" (")
+    tail = paren + rest
+    show_desc = show_timer = True
+
+    if preview and preview_prominent:
+        if tail and width - 5 - cell_len(desc) - reserve < 3 + min(preview_cells, 24):
+            tail = ""
+        room = width - 5 - cell_len(head) - 3 - min_preview
+        if room < reserve:
+            show_timer, reserve = False, 0
+            show_desc = room >= 0
+
+    text = Text("  ", no_wrap=True)
+    spin_style = _spinner_style(elapsed, style, animated)
+    text.append_text(_spinner_frame(name, spin_style, elapsed))
+    text.append("  ")
+
+    if show_desc:
+        if animated:
+            _append_shimmer(text, head, elapsed)
+            if tail:
+                text.append(tail, style="dim")
+        else:
+            text.append(head + tail, style=style)
+
+    avail = width - text.cell_len - reserve
+    if not show_desc:
+        _append_preview_ticker(
+            text,
+            preview,
+            elapsed,
+            max(avail, 1),
+            prominent=preview_prominent,
+            animated=animated,
+        )
+        return text
+
+    preview_reserve = 5 + min(preview_cells, 28) if preview else 0
+    wave_budget = avail - preview_reserve
+    if animated and wave_budget >= 12:
+        wave_len = 10 if wave_budget >= 16 else 8
+        text.append("  ")
+        _append_wave(text, elapsed, wave_len)
+        avail -= wave_len + 2
+
+    if preview and avail >= 3 + min_preview:
+        sep = "  ·  " if avail >= 5 + min_preview + 6 else " · "
+        text.append(sep, style="dim")
+        _append_preview_ticker(
+            text,
+            preview,
+            elapsed,
+            avail - len(sep),
+            prominent=preview_prominent,
+            animated=animated,
+        )
+
+    if not show_timer:
+        return text
+
+    used = text.cell_len
+    right_pad = 1 if width < 60 else 2
+    if width >= used + len(timer) + right_pad + 2:
+        text.append(" " * (width - used - len(timer) - right_pad))
+        text.append(timer, style="dim")
+    else:
+        text.append(f"  {timer}", style="dim")
     return text
+
+
+def _ansi_lines(renderable, width: int) -> list[list[tuple[str, str]]]:
+    """Render to prompt_toolkit lines, or to nothing when the result is blank."""
+    ansi = _render_ansi(renderable, width)
+    lines = list(split_lines(ANSI(ansi).__pt_formatted_text__())) if ansi else []
+    return lines if any(t for line in lines for _, t in line) else []
 
 
 class _Slot:
@@ -438,21 +658,45 @@ class _Slot:
     def elapsed(self) -> float:
         return time.monotonic() - self.started
 
+    def has_content(self) -> bool:
+        return True
+
+    def line_count(self, width: int, budget: int) -> int:
+        return 1
+
     def render(self, width: int, budget: int):
         raise NotImplementedError
 
+    def render_lines(self, width: int, budget: int) -> list[list[tuple[str, str]]]:
+        renderable = self.render(width, budget)
+        return [] if renderable is None else _ansi_lines(renderable, width)
+
 
 class _SpinnerSlot(_Slot):
-    """Spinner with the phase verbs of ``fmt.llm_spinner``."""
+    """Spinner with the phase verbs of ``fmt.llm_spinner``, optionally followed by the prompt.
 
-    def __init__(self, label: str) -> None:
+    The prompt preview stands out for the first ``delay`` seconds, then fades into the background.
+    """
+
+    def __init__(self, label: str, preview: str = "", delay: float = 0.0) -> None:
         super().__init__()
         self.initial_desc, self.suffix = fmt.split_spinner_label(label)
+        self.preview = " ".join(preview.split())
+        self.delay = delay
 
     def render(self, width: int, budget: int):
-        index, name, style, verb = fmt.spinner_phase(self.elapsed)
+        elapsed = self.elapsed
+        index, name, style, verb = fmt.spinner_phase(elapsed)
         desc = self.initial_desc if index == 0 else f"{verb}{self.suffix}"
-        return _spinner_text(name, style, desc, self.elapsed)
+        return _activity_bar(
+            name,
+            style,
+            desc,
+            elapsed,
+            width,
+            preview=self.preview,
+            preview_prominent=elapsed < self.delay,
+        )
 
 
 class _StepSlot(_Slot):
@@ -466,7 +710,7 @@ class _StepSlot(_Slot):
         self.label = text
 
     def render(self, width: int, budget: int):
-        return _spinner_text("dots", "cyan", self.label, self.elapsed)
+        return _activity_bar("dots", "cyan", self.label, self.elapsed, width)
 
 
 class _CommandSlot(_Slot):
@@ -478,14 +722,31 @@ class _CommandSlot(_Slot):
         self.timeout = timeout if timeout and timeout > 0 else None
 
     def render(self, width: int, budget: int):
+        animated = fmt.animations_enabled()
+        if animated:
+            label_text = Text(no_wrap=True)
+            _append_shimmer(label_text, "Running", self.elapsed)
+            label_text.append(f" {self.label}", style="cyan")
+        else:
+            label_text = Text(f"Running {self.label}", style="cyan")
+
+        spin_style = _spinner_style(self.elapsed, "cyan", animated)
         grid = Table.grid(padding=(0, 1))
         cells = [
-            Text("  ").append_text(_spinner_frame("dots", "cyan", self.elapsed)),
-            Text(f"Running {self.label}", style="cyan"),
+            Text("  ").append_text(_spinner_frame("dots", spin_style, self.elapsed)),
+            label_text,
         ]
         if self.timeout is not None:
             done = min(self.elapsed, self.timeout)
-            cells.append(ProgressBar(total=self.timeout, completed=done, width=30))
+            cells.append(
+                ProgressBar(
+                    total=self.timeout,
+                    completed=done,
+                    width=30,
+                    complete_style="cyan",
+                    finished_style="bright_green",
+                )
+            )
             cells.append(
                 Text(f"{int(done * 100 / self.timeout):3d}% of timeout", style="dim")
             )
@@ -497,20 +758,13 @@ class _CommandSlot(_Slot):
 
 
 class _MarqueeSlot(_Slot):
-    """Scrolling tail of the prompt, then the phase spinner after ``delay``."""
+    """Scrolling marquee of the prompt."""
 
-    def __init__(self, text: str, spinner_label: str | None, delay: float) -> None:
+    def __init__(self, text: str) -> None:
         super().__init__()
         self.text = text
-        self.spinner_label = spinner_label
-        self.delay = delay
-        self._spinner: _SpinnerSlot | None = None
 
     def render(self, width: int, budget: int):
-        if self.spinner_label is not None and self.elapsed >= self.delay:
-            if self._spinner is None:
-                self._spinner = _SpinnerSlot(self.spinner_label)
-            return self._spinner.render(width, budget)
         offset = int(self.elapsed / fmt.MARQUEE_FRAME_SECONDS)
         return fmt._input_marquee_text(self.text, offset, width)
 
@@ -520,25 +774,69 @@ class _StreamSlot(_Slot):
 
     def __init__(self) -> None:
         super().__init__()
-        self.reasoning = ""
-        self.answer = ""
-        self.activity = ""
+        self._channels: tuple[str, str, str] | None = None
+        self._wrapped: dict[int, tuple[str, int, list[str]]] = {}
+        self._lines_cache: tuple[tuple, list] | None = None
 
     def update(self, reasoning: str = "", answer: str = "", activity: str = "") -> None:
-        self.reasoning = reasoning
-        self.answer = answer
-        self.activity = activity
+        if reasoning.strip() or answer.strip() or activity.strip():
+            self._channels = (reasoning, answer, activity)
+        else:
+            self._channels = None
+
+    def has_content(self) -> bool:
+        return self._channels is not None
+
+    # update() runs on the agent thread, so each drawing method reads the channels once and sticks to that copy.
+
+    def line_count(self, width: int, budget: int) -> int:
+        channels = self._channels
+        if channels is None:
+            return 0
+        plain = self._compose(channels, width, budget).plain
+        return plain.count("\n") + 1 if plain else 0
+
+    def _rows(self, channel: int, text: str, inner_width: int) -> list[str]:
+        # Long replies are costly to wrap, and most redraws see the same text.
+        cached = self._wrapped.get(channel)
+        if cached is not None and cached[1] == inner_width and cached[0] == text:
+            return cached[2]
+        rows = fmt._wrap_to_content_rows(text, inner_width) if text.strip() else []
+        self._wrapped[channel] = (text, inner_width, rows)
+        return rows
+
+    def _compose(self, channels: tuple[str, str, str], width: int, budget: int) -> Text:
+        inner = max(width - 2, 1)
+        rows = [self._rows(i, text, inner) for i, text in enumerate(channels)]
+        return fmt.compose_stream_rows(*rows, budget)
 
     def render(self, width: int, budget: int):
-        if not (self.reasoning.strip() or self.answer.strip() or self.activity.strip()):
-            return None
-        return fmt.render_stream_channels(
-            self.reasoning,
-            self.answer,
-            self.activity,
-            max(width - 2, 1),
-            max(budget, _STREAM_MIN_ROWS),
-        )
+        channels = self._channels
+        return None if channels is None else self._compose(channels, width, budget)
+
+    def render_lines(self, width: int, budget: int) -> list[list[tuple[str, str]]]:
+        # Rendering a long tail is costly, so reuse it until something visible changes.
+        channels = self._channels
+        if channels is None:
+            return []
+        console = fmt._console
+        key = (channels, width, max(budget, 1), console.no_color, console.color_system)
+        if self._lines_cache is None or self._lines_cache[0] != key:
+            rendered = _ansi_lines(self._compose(channels, width, budget), width)
+            self._lines_cache = (key, rendered)
+        return self._lines_cache[1]
+
+
+def _slot_budget(
+    rows: int, input_rows: int, pending: int, cap: int | None = None
+) -> int:
+    """How many rows a slot may draw, given what the input and the pending lines already take."""
+    desired = max(rows - input_rows - pending - 4, _STREAM_MIN_ROWS)
+    if cap is None:
+        if rows <= input_rows:
+            return desired
+        cap = rows - input_rows - pending
+    return min(desired, max(cap, 1))
 
 
 class ReplUI:
@@ -580,6 +878,8 @@ class ReplUI:
         self._flash: tuple[str, float] | None = None
         self._ctrl_c_armed = False
         self._last_interrupt = 0.0
+        self._frame_width = 80
+        self._frame_inner_height = 1
 
         self._stopping = False
         self._suspend_count = 0
@@ -654,32 +954,66 @@ class ReplUI:
         self._graft_status_region(session)
 
     def _graft_status_region(self, session) -> None:
-        """Put the live status window above the framed input of a real app,
-        and let the frame's border windows pick their style per frame."""
+        """Put the live status window above the framed input of a real app, and swap the frame's borders for animated ones."""
         from prompt_toolkit.filters import Condition
-        from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+        from prompt_toolkit.layout import (
+            ConditionalContainer,
+            HSplit,
+            Layout,
+            VSplit,
+            Window,
+        )
         from prompt_toolkit.layout.layout import walk
-        from prompt_toolkit.layout.controls import FormattedTextControl
 
         app = getattr(session, "app", None)
         layout = getattr(app, "layout", None)
         if not isinstance(layout, Layout):
             return
+
+        def border(side: str) -> Window:
+            if side in ("top", "bottom"):
+                return Window(
+                    _BorderControl(self, side),
+                    height=1,
+                    dont_extend_height=True,
+                    wrap_lines=False,
+                )
+            return Window(
+                _BorderControl(self, side),
+                width=1,
+                dont_extend_width=True,
+                wrap_lines=False,
+            )
+
         for container in walk(layout.container):
+            # If the frame isn't laid out the way we expect, the border still changes color, just all at once.
             if (
                 isinstance(container, Window)
                 and container.style == "class:frame.border"
             ):
                 container.style = self._border_style
+            if (
+                isinstance(container, HSplit)
+                and isinstance(getattr(container, "style", None), str)
+                and container.style.startswith("class:frame")
+                and len(container.children) == 3
+            ):
+                mid = container.children[1]
+                if isinstance(mid, VSplit) and len(mid.children) >= 3:
+                    container.children[0] = border("top")
+                    container.children[2] = border("bottom")
+                    mid.children[0] = border("left")
+                    mid.children[-1] = border("right")
         status = Window(
-            FormattedTextControl(self._status_fragments),
+            _StatusControl(self),
+            height=Dimension(min=0),
             dont_extend_height=True,
             wrap_lines=False,
         )
         root = HSplit(
             [
                 ConditionalContainer(status, Condition(self.live_visible)),
-                _ShrinkWrap(layout.container),
+                _ShrinkWrap(layout.container, ui=self),
             ]
         )
         app.layout = Layout(root, focused_element=layout.current_window)
@@ -700,28 +1034,116 @@ class ReplUI:
 
     def _border_style(self) -> str:
         phase = self.border_phase()
+        return "class:frame.border" if phase is None else _border_class(phase)
+
+    def _has_active_stream(self) -> bool:
+        return any(
+            isinstance(slot, _StreamSlot) and slot.has_content()
+            for slot in self.slots()
+        )
+
+    def _border_row_fragments(self, side: str, width: int) -> list[tuple[str, str]]:
+        if width <= 0:
+            return []
+        left_c, right_c = ("╭", "╮") if side == "top" else ("╰", "╯")
+        if width == 1:
+            return [(self._border_style(), left_c)]
+        phase = self.border_phase()
         if phase is None:
-            return "class:frame.border"
-        # Triangle wave, so the color breathes instead of snapping back.
-        position = phase * 2
-        if position > 1:
-            position = 2 - position
-        step = min(int(position * (_BORDER_STEPS - 1)), _BORDER_STEPS - 1)
-        return f"class:frame.border class:frame.border.s{step}"
+            return [("class:frame.border", left_c + ("─" * (width - 2)) + right_c)]
+
+        # Cells are numbered clockwise from the top-left corner, so the colors run around the box.
+        h = self._frame_inner_height
+        perimeter = 2 * width + 2 * h
+
+        def rail(start: int, end: int) -> list[tuple[str, str]]:
+            out: list[tuple[str, str]] = []
+            for x in range(start, end):
+                ch = left_c if x == 0 else (right_c if x == width - 1 else "─")
+                pos = x if side == "top" else width + h + (width - 1 - x)
+                cls = _border_class((phase - pos / perimeter) % 1.0)
+                if out and out[-1][0] == cls:
+                    out[-1] = (cls, out[-1][1] + ch)
+                else:
+                    out.append((cls, ch))
+            return out
+
+        if side == "top" and width >= 38 and self._has_active_stream():
+            elapsed = max(0.0, time.monotonic() - self._busy_since)
+            label = f"streaming · {fmt.format_duration(elapsed)} "
+            badge_end = width - 3
+            badge_start = badge_end - 3 - len(label)
+            return [
+                *rail(0, badge_start),
+                (_border_class(phase), " • "),
+                ("class:frame.badge", label),
+                *rail(badge_end, width),
+            ]
+
+        return rail(0, width)
+
+    def _border_col_fragments(
+        self, side: str, height: int
+    ) -> list[list[tuple[str, str]]]:
+        phase = self.border_phase()
+        if phase is None:
+            return [[("class:frame.border", "│")]] * height
+        w = self._frame_width
+        perimeter = 2 * w + 2 * height
+        rows: list[list[tuple[str, str]]] = []
+        for y in range(height):
+            pos = (w + y) if side == "right" else (2 * w + height + (height - 1 - y))
+            rows.append([(_border_class((phase - pos / perimeter) % 1.0), "│")])
+        return rows
 
     def _placeholder_fragments(self) -> list:
         return [("class:placeholder", self.placeholder())]
 
     def prompt_message(self) -> list:
-        return [(self.prompt_style(), fmt.PROMPT_SYMBOL)]
+        phase = self._busy_phase(_PROMPT_PULSE_SECONDS)
+        if phase is None:
+            return [(self.prompt_style(), fmt.PROMPT_SYMBOL)]
+        step = min(int(phase * _PROMPT_PULSE_STEPS), _PROMPT_PULSE_STEPS - 1)
+        return [(f"class:prompt.busy class:prompt.pulse.s{step}", fmt.PROMPT_SYMBOL)]
 
-    def _status_fragments(self) -> list:
-        width, rows = self._terminal_size() or (80, 24)
+    def _has_input_text(self) -> bool:
+        buf = self._buffer()
+        if buf is None:
+            return False
+        if getattr(buf, "complete_state", None) is not None:
+            return True
+        return bool(getattr(buf, "text", ""))
+
+    def _input_rows(self) -> int:
         try:
-            input_rows = self._buffer().document.line_count + 3
+            return self._buffer().document.line_count + 3
         except Exception:
-            input_rows = 4
-        return self.live_fragments(width, rows, input_rows)
+            return 4
+
+    def _pending_lines(self) -> list[tuple[str, int, str]]:
+        with self._inbox_cv:
+            steering = list(self._next)
+        return [("next", i, line) for i, line in enumerate(steering)] + [
+            ("queued", i, line) for i, line in enumerate(self.queued)
+        ]
+
+    def live_line_count(self, width: int) -> int:
+        """How many rows the status region would like to have."""
+        _, rows = self._terminal_size() or (80, 24)
+        input_rows = self._input_rows()
+        slots = self.slots()
+        shown = [slot for slot in slots if slot.has_content()]
+        if not slots and (fallback := self._fallback_slot(rows, input_rows)):
+            shown = [fallback]
+        pending = len(self._pending_lines())
+        budget = _slot_budget(rows, input_rows, pending)
+        count = pending
+        for slot in shown:
+            try:
+                count += slot.line_count(width, budget)
+            except Exception:
+                continue
+        return count
 
     def toolbar(self) -> list:
         """Bottom toolbar: a flash message when one is active, otherwise the
@@ -985,10 +1407,10 @@ class ReplUI:
         return self._slot(slot, slot.update)
 
     def input_marquee(self, text: str):
-        return self._slot(_MarqueeSlot(text, None, 0.0))
+        return self._slot(_MarqueeSlot(text))
 
     def input_marquee_then_spinner(self, text: str, spinner_label: str, delay: float):
-        return self._slot(_MarqueeSlot(text, spinner_label, delay))
+        return self._slot(_SpinnerSlot(spinner_label, preview=text, delay=delay))
 
     def stream_raw(self):
         slot = _StreamSlot()
@@ -1161,43 +1583,86 @@ class ReplUI:
             self.flash("queued, runs after the current turn")
         self.refresh()
 
+    def _fallback_slot(self, rows: int, input_rows: int) -> _Slot | None:
+        """A plain busy spinner for the gaps in a turn where nothing else is shown."""
+        with self._lock:
+            if not self._busy or self._slots:
+                return None
+            since = self._busy_since
+        if (
+            time.monotonic() - since < _FALLBACK_BUSY_DELAY
+            or not fmt.animations_enabled()
+            or rows <= input_rows
+        ):
+            return None
+        slot = _SpinnerSlot("Thinking")
+        slot.started = since
+        return slot
+
     def live_visible(self) -> bool:
         with self._lock:
-            if self._slots:
+            if any(slot.has_content() for slot in self._slots):
                 return True
+        _, rows = self._terminal_size() or (80, 24)
+        if self._fallback_slot(rows, self._input_rows()) is not None:
+            return True
         return bool(self.queued) or self.steering_pending()
 
-    def live_fragments(self, width: int, rows: int, input_rows: int) -> list:
-        """Fragments for the status region: active slots, then lines typed with Alt+Enter, then queued lines."""
+    def live_lines(
+        self,
+        width: int,
+        rows: int,
+        input_rows: int,
+        *,
+        status_rows: int | None = None,
+    ) -> list[list[tuple[str, str]]]:
+        """Lines for the status region: active slots, then lines typed with Alt+Enter, then queued lines.
+
+        With *status_rows*, the result fits in that many rows.
+        Slots come first and show the end of their output, then as many pending lines as still fit, oldest first.
+        """
+        if status_rows is not None and status_rows <= 0:
+            return []
         slots = self.slots()
-        with self._inbox_cv:
-            steering = list(self._next)
-        queued = self.queued
-        budget = max(
-            rows - input_rows - len(steering) - len(queued) - 4, _STREAM_MIN_ROWS
-        )
-        fragments: list = []
-        for slot in slots:
+        shown = [slot for slot in slots if slot.has_content()]
+        if not slots and (fallback := self._fallback_slot(rows, input_rows)):
+            shown = [fallback]
+        pending = self._pending_lines()
+        if status_rows is None:
+            shown_pending = pending
+            remaining = None
+            budget = _slot_budget(rows, input_rows, len(pending))
+        else:
+            # Slots keep at least one row, unless that is the only row there is.
+            cap = max(status_rows - 1, 1) if shown else status_rows
+            shown_pending = pending[:cap]
+            remaining = status_rows - len(shown_pending)
+            budget = _slot_budget(rows, input_rows, len(pending), remaining)
+
+        lines: list[list[tuple[str, str]]] = []
+        for slot in shown:
+            if remaining is not None and remaining <= 0:
+                break
+            slot_budget = budget if remaining is None else min(budget, remaining)
             try:
-                renderable = slot.render(width, budget)
+                slot_lines = slot.render_lines(width, slot_budget)
             except Exception:
                 continue
-            if renderable is None:
-                continue
-            text = _render_ansi(renderable, width)
-            if not text:
-                continue
-            if fragments:
-                fragments.append(("", "\n"))
-            fragments.extend(ANSI(text).__pt_formatted_text__())
-        for kind, lines in (("next", steering), ("queued", queued)):
-            for index, line in enumerate(lines):
-                if fragments:
-                    fragments.append(("", "\n"))
-                label = kind.ljust(6) if index == 0 else "      "
-                fragments.append((f"class:{kind}.label", f"  {label} "))
-                fragments.append((f"class:{kind}.text", _preview(line, width - 12)))
-        return fragments
+            if remaining is not None:
+                slot_lines = slot_lines[-remaining:]
+                remaining -= len(slot_lines)
+            lines.extend(slot_lines)
+        if status_rows is not None and not lines:
+            shown_pending = pending[:status_rows]
+        for kind, index, line in shown_pending:
+            label = kind.ljust(6) if index == 0 else "      "
+            lines.append(
+                [
+                    (f"class:{kind}.label", f"  {label} "),
+                    (f"class:{kind}.text", _preview(line, width - 12)),
+                ]
+            )
+        return lines
 
     def placeholder(self) -> str:
         return _BUSY_PLACEHOLDER if self._busy else _IDLE_PLACEHOLDER
@@ -1205,13 +1670,71 @@ class ReplUI:
     def prompt_style(self) -> str:
         return "class:prompt.busy" if self._busy else "class:prompt"
 
-    def border_phase(self) -> float | None:
-        """Position in the breathing cycle while busy, ``None`` when idle or
-        when decorative animations are turned off."""
+    def _busy_phase(self, period: float) -> float | None:
+        """How far into a *period*-second cycle the busy animations are, or ``None`` when they shouldn't play."""
         if not self._busy or not fmt.animations_enabled():
             return None
-        t = (time.monotonic() - self._busy_since) / _BORDER_CYCLE_SECONDS
+        t = (time.monotonic() - self._busy_since) / period
         return t - int(t)
+
+    def border_phase(self) -> float | None:
+        return self._busy_phase(_BORDER_CYCLE_SECONDS)
+
+
+class _StatusControl(UIControl):
+    """The status region above the input, trimmed to the height the layout gives it."""
+
+    def __init__(self, ui: ReplUI) -> None:
+        self._ui = ui
+
+    def is_focusable(self) -> bool:
+        return False
+
+    def preferred_height(
+        self,
+        width: int,
+        max_available_height: int,
+        wrap_lines: bool,
+        get_line_prefix,
+    ) -> int:
+        return self._ui.live_line_count(max(width, 1))
+
+    def create_content(self, width: int, height: int) -> UIContent:
+        _, rows = self._ui._terminal_size() or (80, 24)
+        lines = self._ui.live_lines(
+            max(width, 1), rows, self._ui._input_rows(), status_rows=height
+        )
+        return UIContent(
+            get_line=lambda i: lines[i] if 0 <= i < len(lines) else [],
+            line_count=len(lines),
+            show_cursor=False,
+        )
+
+
+class _BorderControl(UIControl):
+    """One side of the input frame, colored cell by cell while a turn runs."""
+
+    def __init__(self, ui: ReplUI, side: str) -> None:
+        self._ui = ui
+        self._side = side
+
+    def is_focusable(self) -> bool:
+        return False
+
+    def create_content(self, width: int, height: int) -> UIContent:
+        # Each side records its length so the others can place their cells around the box.
+        if self._side in ("top", "bottom"):
+            self._ui._frame_width = max(width, 2)
+            line = self._ui._border_row_fragments(self._side, width)
+            return UIContent(get_line=lambda _i: line, line_count=1, show_cursor=False)
+        h = max(height, 1)
+        self._ui._frame_inner_height = h
+        rows = self._ui._border_col_fragments(self._side, h)
+        return UIContent(
+            get_line=lambda i: rows[i] if 0 <= i < len(rows) else rows[-1],
+            line_count=h,
+            show_cursor=False,
+        )
 
 
 def _with_right_hint(fragments: list, hint: str, width: int | None) -> list:
@@ -1231,10 +1754,14 @@ class _ShrinkWrap(Container):
     framed input would grow to fill them. Capping the height at the preferred
     value keeps the box tight around the text while completion menus still
     get the space they reserve.
+
+    With *ui*, an empty input also gives up its wrapped placeholder rows to the status region above it.
+    Typed text keeps its rows.
     """
 
-    def __init__(self, content) -> None:
+    def __init__(self, content, *, ui: ReplUI | None = None) -> None:
         self.content = content
+        self._ui = ui
 
     def reset(self) -> None:
         self.content.reset()
@@ -1245,7 +1772,13 @@ class _ShrinkWrap(Container):
     def preferred_height(self, width: int, max_available_height: int):
         d = self.content.preferred_height(width, max_available_height)
         preferred = max(d.preferred, d.min)
-        return Dimension(min=d.min, max=preferred, preferred=preferred)
+        empty = self._ui is not None and not self._ui._has_input_text()
+        keep = min(preferred, d.min + 1) if empty else preferred
+        floor = max(d.min, min(keep, max_available_height))
+        if empty and self._ui.live_visible():
+            wanted = self._ui.live_line_count(max(width, 1))
+            preferred = min(preferred, max(floor, max_available_height - wanted))
+        return Dimension(min=floor, max=preferred, preferred=preferred)
 
     def write_to_screen(self, *args, **kwargs) -> None:
         self.content.write_to_screen(*args, **kwargs)
