@@ -123,6 +123,7 @@ from .reviewer import (
     render_conversation,
 )
 from . import loops as _loops_mod
+from .command_policy import CommandPolicy, load_persisted_buckets
 from .loops import (
     CANCEL_FAILURES,
     LoopRegistration,
@@ -7315,7 +7316,7 @@ def build_parser():
     )
     access_group.add_argument(
         "--commands",
-        type=str,
+        type=parse_cli_commands,
         default=_UNSET,
         help='Command execution mode: "all" (default, unrestricted), "none" (disabled), "ask" (approve each command bucket interactively), or comma-separated whitelist (e.g. "ls,git,python3").',
     )
@@ -8805,10 +8806,6 @@ def main():
                 sorted(args.commands)
                 if isinstance(args.commands, list)
                 else args.commands
-                if args.commands in ("all", "none", "ask")
-                else sorted(
-                    c.strip() for c in (args.commands or "").split(",") if c.strip()
-                )
             ),
             "max_review_rounds": args.max_review_rounds,
             "skills_discovered": sorted(skills_catalog or {}),
@@ -9364,6 +9361,19 @@ def resolve_provider(
     return model_id, api_base, resolved_key, context_length, llm_kwargs
 
 
+def parse_cli_commands(value: str) -> str | list[str]:
+    """Parse --commands once, so every run mode gets the same value."""
+    stripped = value.strip()
+    if stripped in ("all", "none", "ask"):
+        return stripped
+    parsed = list(dict.fromkeys(c.strip() for c in value.split(",") if c.strip()))
+    if not parsed:
+        raise argparse.ArgumentTypeError(
+            "can't be empty; pass --commands none to disable commands"
+        )
+    return parsed
+
+
 def resolve_commands(
     commands: list[str],
     base_dir: str,
@@ -9374,6 +9384,11 @@ def resolve_commands(
     Only called for whitelist mode (list of command names).
     Raises ConfigError for invalid commands.
     """
+    for i, c in enumerate(commands):
+        if not isinstance(c, str):
+            raise ConfigError(
+                f"'commands' entry at index {i} must be a string, got {type(c).__name__}"
+            )
     names = {c.strip() for c in commands if c.strip()}
     resolved_commands: dict[str, str] = {}
     base_resolved = Path(base_dir).resolve()
@@ -9391,6 +9406,36 @@ def resolve_commands(
             )
         resolved_commands[name] = str(abs_path)
     return resolved_commands
+
+
+def resolve_command_policy(
+    commands: str | list[str] | None,
+    base_dir: str,
+    *,
+    approved_buckets: set[str] | None = None,
+) -> tuple[dict[str, str], bool, CommandPolicy]:
+    """Shared by the CLI and Session, so both read the commands setting the same way."""
+    if commands is None or commands == "all":
+        return {}, True, CommandPolicy("full")
+    if commands == "none":
+        return {}, False, CommandPolicy("none")
+    if commands == "ask":
+        return (
+            {},
+            True,
+            CommandPolicy("ask", approved_buckets=approved_buckets),
+        )
+    if isinstance(commands, list):
+        resolved = resolve_commands(commands, base_dir)
+        return (
+            resolved,
+            False,
+            CommandPolicy("allowlist", allowed_basenames=set(resolved)),
+        )
+    raise ConfigError(
+        f"'commands' must be 'all', 'none', 'ask', or a list of command names, "
+        f"got {commands!r}"
+    )
 
 
 def build_tools(
@@ -10412,50 +10457,18 @@ def _run_main(args, report, _write_report, parser):
     start_dir = getattr(args, "_start_dir", None)
     files_mode = args._resolved_files_mode
 
-    # Resolve commands mode (yolo upgrades default but not explicit --commands)
-    from .command_policy import CommandPolicy
-
+    # --yolo never overrides commands set on the command line or in a config file
     cmds = args.commands
     if args.yolo and not args._commands_explicit:
         cmds = "all"
 
     config_buckets = getattr(args, "approved_buckets", None) or []
-    from .command_policy import load_persisted_buckets
-
     persisted_buckets = load_persisted_buckets(str(base_dir))
     all_approved = set(config_buckets) | persisted_buckets
 
-    if cmds is None or cmds == "all":
-        resolved_commands = {}
-        commands_unrestricted = True
-        command_policy = CommandPolicy("full")
-    elif cmds == "none":
-        resolved_commands = {}
-        commands_unrestricted = False
-        command_policy = CommandPolicy("none")
-    elif cmds == "ask":
-        resolved_commands = {}
-        commands_unrestricted = True
-        command_policy = CommandPolicy("ask", approved_buckets=all_approved)
-    elif isinstance(cmds, list):
-        resolved_commands = resolve_commands(cmds, base_dir)
-        commands_unrestricted = False
-        command_policy = CommandPolicy(
-            "allowlist", allowed_basenames=set(resolved_commands)
-        )
-    else:
-        # CLI comma-separated string
-        cmd_list = sorted(c.strip() for c in cmds.split(",") if c.strip())
-        if cmd_list:
-            resolved_commands = resolve_commands(cmd_list, base_dir)
-            commands_unrestricted = False
-            command_policy = CommandPolicy(
-                "allowlist", allowed_basenames=set(resolved_commands)
-            )
-        else:
-            resolved_commands = {}
-            commands_unrestricted = True
-            command_policy = CommandPolicy("full")
+    resolved_commands, commands_unrestricted, command_policy = resolve_command_policy(
+        cmds, base_dir, approved_buckets=all_approved
+    )
 
     shell_allowed = command_policy.shell_allowed
 

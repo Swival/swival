@@ -1,5 +1,7 @@
 """Tests for swival.command_policy."""
 
+import pytest
+
 from swival.command_policy import (
     CommandPolicy,
     normalize_bucket,
@@ -242,6 +244,10 @@ class TestCommandPolicyAllowlist:
         result = p.check(["rm", "-rf"])
         assert "error:" in result
         assert "not in the allowed list" in result
+
+    def test_empty_allowlist_says_none_are_allowed(self):
+        p = CommandPolicy("allowlist", allowed_basenames=set())
+        assert p.check(["ls"]).endswith("Allowed: (none).")
 
     def test_blocks_subagent_non_whitelisted(self):
         p = CommandPolicy("allowlist", allowed_basenames={"ls"})
@@ -514,3 +520,82 @@ class TestLoadPersistedBuckets:
         (d / "approved_buckets").write_text("  git  \n  ls\n")
         result = load_persisted_buckets(str(tmp_path))
         assert result == {"git", "ls"}
+
+
+class TestCommandsFlag:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("ask", "ask"), ("  none  ", "none"), ("ls, git,, ls ", ["ls", "git"])],
+    )
+    def test_parses_modes_and_lists(self, raw, expected):
+        from swival.agent import build_parser
+
+        args = build_parser().parse_args(["--commands", raw, "hello"])
+        assert args.commands == expected
+
+    @pytest.mark.parametrize("raw", ["", " , , "])
+    def test_rejects_empty_value(self, raw, capsys):
+        from swival.agent import build_parser
+
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["--commands", raw, "hello"])
+        assert exc.value.code == 2
+        assert "argument --commands: can't be empty" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("mode_flag", ["--serve", "--acp"])
+    def test_server_modes_get_a_list(self, tmp_path, monkeypatch, mode_flag):
+        import sys
+        from swival import a2a_server, acp_server, agent, config
+        from swival.session import Session
+
+        monkeypatch.setattr(config, "load_config", lambda _: {})
+        monkeypatch.setattr(agent, "discover_model", lambda *a: ("test-model", None))
+        captured = {}
+
+        class FakeServer:
+            def __init__(self, session_kwargs, **kwargs):
+                captured["session_kwargs"] = session_kwargs
+
+            def serve(self):
+                return 0
+
+        if mode_flag == "--serve":
+            monkeypatch.setattr(a2a_server, "A2aServer", FakeServer)
+        else:
+            monkeypatch.setattr(acp_server, "AcpServer", FakeServer)
+            monkeypatch.setattr(acp_server, "acp_stdout_is_tty", lambda: False)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["swival", mode_flag, "--base-dir", str(tmp_path), "--commands", "ls,git"],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            agent.main()
+        assert exc.value.code == 0
+
+        kwargs = captured["session_kwargs"]
+        assert kwargs["commands"] == ["ls", "git"]
+        session = Session(**kwargs)
+        session._setup()
+        assert session._command_policy.allowed_basenames == {"ls", "git"}
+
+
+class TestSessionCommandsValidation:
+    @pytest.mark.parametrize(
+        ("commands", "message"),
+        [
+            ("ls,git", "must be 'all', 'none', 'ask', or a list"),
+            ("", "must be 'all', 'none', 'ask', or a list"),
+            (["ls", 42], "entry at index 1 must be a string, got int"),
+        ],
+    )
+    def test_rejects_invalid_commands(self, tmp_path, monkeypatch, commands, message):
+        from swival import agent
+        from swival.report import ConfigError
+        from swival.session import Session
+
+        monkeypatch.setattr(agent, "discover_model", lambda *a: ("test-model", None))
+        session = Session(base_dir=str(tmp_path), commands=commands, history=False)
+        with pytest.raises(ConfigError, match=message):
+            session._setup()

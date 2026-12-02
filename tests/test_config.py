@@ -892,42 +892,6 @@ class TestResolveCommandsTypes:
 
 
 # ===========================================================================
-# _report_settings handles both types
-# ===========================================================================
-
-
-class TestReportSettingsTypes:
-    def test_string_commands(self):
-        args = types.SimpleNamespace(
-            temperature=0.5,
-            top_p=None,
-            seed=None,
-            max_turns=10,
-            max_output_tokens=1024,
-            max_context_tokens=None,
-            files_mode="some",
-            commands="ls,git",
-        )
-        # Reproduce the logic from _report_settings
-        cmds = args.commands
-        if isinstance(cmds, list):
-            cmd_list = sorted(cmds)
-        elif cmds:
-            cmd_list = sorted(c.strip() for c in cmds.split(",") if c.strip())
-        else:
-            cmd_list = []
-        assert cmd_list == ["git", "ls"]
-
-    def test_list_commands(self):
-        cmds = ["git", "ls"]
-        if isinstance(cmds, list):
-            cmd_list = sorted(cmds)
-        else:
-            cmd_list = []
-        assert cmd_list == ["git", "ls"]
-
-
-# ===========================================================================
 # --init-config
 # ===========================================================================
 

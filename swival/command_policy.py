@@ -261,9 +261,10 @@ class CommandPolicy:
             basename = os.path.basename(_strip_transparent_prefix(argv)[0])
             if basename in self.allowed_basenames:
                 return None
+            allowed = ", ".join(sorted(self.allowed_basenames)) or "(none)"
             return (
                 f"error: command {basename!r} is not in the allowed list. "
-                f"Allowed: {', '.join(sorted(self.allowed_basenames))}."
+                f"Allowed: {allowed}."
             )
 
         # mode == "ask": every command requires approval via bucket

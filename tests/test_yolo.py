@@ -715,16 +715,17 @@ class TestShellStringCompat:
         assert not result.startswith("error:")
 
 
-def _capture_tools_via_main(tmp_path, monkeypatch, extra_args):
+def _capture_tools_via_main(tmp_path, monkeypatch, extra_args, file_config=None):
     """Run agent.main() with given CLI args and capture the tools list."""
+    import inspect
     from swival import agent, config
 
-    monkeypatch.setattr(config, "load_config", lambda _: {})
-
+    monkeypatch.setattr(config, "load_config", lambda _: dict(file_config or {}))
+    call_llm_sig = inspect.signature(agent.call_llm)
     captured = {}
 
     def fake_call_llm(*args, **kwargs):
-        captured["tools"] = kwargs.get("tools") or args[7]
+        captured["tools"] = call_llm_sig.bind(*args, **kwargs).arguments["tools"]
         return _make_message(content="Done."), "stop"
 
     monkeypatch.setattr(agent, "call_llm", fake_call_llm)
@@ -793,6 +794,21 @@ class TestAskModeSchema:
         desc = rc_tool["function"]["description"]
         assert "run_shell_command" not in desc
         assert "not supported" in desc
+
+
+class TestAllowlistSchema:
+    def test_cli_list_exposes_only_listed_commands(self, tmp_path, monkeypatch):
+        tools = _capture_tools_via_main(tmp_path, monkeypatch, ["--commands", "ls,git"])
+        rc_tool = next(t for t in tools if t["function"]["name"] == "run_command")
+        assert "git, ls" in rc_tool["function"]["description"]
+        assert "run_shell_command" not in {t["function"]["name"] for t in tools}
+
+    def test_empty_config_list_wins_over_yolo(self, tmp_path, monkeypatch):
+        tools = _capture_tools_via_main(
+            tmp_path, monkeypatch, ["--yolo"], file_config={"commands": []}
+        )
+        names = {t["function"]["name"] for t in tools}
+        assert not names & {"run_command", "run_shell_command", "run_python"}
 
 
 # ---------------------------------------------------------------------------

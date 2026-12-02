@@ -476,7 +476,7 @@ class Session:
 
         from .agent import (
             resolve_provider,
-            resolve_commands,
+            resolve_command_policy,
             build_tools,
             cleanup_old_cmd_outputs,
             _filter_command_tool_schemas,
@@ -538,35 +538,15 @@ class Session:
             self.allowed_dirs_ro, "allowed_dirs_ro"
         )
 
-        # Resolve commands
-        from .command_policy import CommandPolicy
-
-        cmds = self.commands
-        if cmds is None or cmds == "all":
-            self._resolved_commands = {}
-            self._commands_unrestricted = True
-            self._command_policy = CommandPolicy("full")
-        elif cmds == "none":
-            self._resolved_commands = {}
-            self._commands_unrestricted = False
-            self._command_policy = CommandPolicy("none")
-        elif cmds == "ask":
-            self._resolved_commands = {}
-            self._commands_unrestricted = True
-            self._command_policy = CommandPolicy(
-                "ask", approved_buckets=self.approved_buckets or set()
-            )
-        elif isinstance(cmds, list):
-            self._resolved_commands = resolve_commands(cmds, self.base_dir)
-            self._commands_unrestricted = False
-            self._command_policy = CommandPolicy(
-                "allowlist", allowed_basenames=set(self._resolved_commands)
-            )
-        else:
-            raise ConfigError(
-                f"'commands' must be 'all', 'none', 'ask', or a list of command names, "
-                f"got {cmds!r}"
-            )
+        (
+            self._resolved_commands,
+            self._commands_unrestricted,
+            self._command_policy,
+        ) = resolve_command_policy(
+            self.commands,
+            self.base_dir,
+            approved_buckets=self.approved_buckets,
+        )
 
         self._shell_allowed = self._command_policy.shell_allowed
 
