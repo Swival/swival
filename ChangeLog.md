@@ -2,6 +2,13 @@
 
 All notable user-facing changes to Swival.
 
+## 1.9.8
+
+- The REPL status line and input frame look way better during turns.
+- In the interactive ACP client, plan updates and tool completions no longer interrupt a response that's already streaming.
+- Fixed comma-separated `--commands` allowlists in `--acp` and `--serve` modes (#45).
+  Empty `--commands` values now produce an error. Use `--commands none` to disable command execution.
+
 ## 1.9.7
 
 - Swival can now act as an interactive ACP client with `--acp-agent CMD` (for example `swival --acp-agent "agy acp"` to use a Google AI Pro/Ultra plan with Swival, or another `swival --acp` instance).
