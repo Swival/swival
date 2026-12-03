@@ -781,18 +781,43 @@ class TestStops:
             == ["a request of 566 bytes exceeds the 200-byte limit"] * 2
         )
 
-    @pytest.mark.parametrize("stop", ["cancel", "budget"])
-    def test_a_call_finishing_as_the_run_stops_keeps_its_result(
-        self, manager, tmp_path, monkeypatch, stop
-    ):
+    def test_a_call_finishing_at_cancellation_keeps_its_result(self):
+        # Test the bridge directly: run_python can kill the snippet before it reads the reply.
         cancel = threading.Event()
+
+        def call_then_cancel(*args, **kwargs):
+            cancel.set()
+            return McpData("hello world")
+
+        bridge = python_bridge.PythonBridge(
+            types.SimpleNamespace(call_tool_data=call_then_cancel),
+            ["t"],
+            deadline=time.monotonic() + 10,
+            gate=lambda *args: None,
+            cancel_flag=cancel,
+        )
+        assert json.loads(bridge._handle(_call_frame())) == {
+            "ok": True,
+            "value": "hello world",
+        }
+        assert json.loads(bridge._handle(_call_frame())) == {
+            "ok": False,
+            "kind": "stop",
+            "error": "the user cancelled the run",
+        }
+        assert bridge.stats.calls == 1
+        assert _outcomes(bridge.stats.to_dict()) == ["ok", "stopped"]
+
+    def test_a_call_finishing_as_the_budget_runs_out_keeps_its_result(
+        self, manager, tmp_path, monkeypatch
+    ):
         goal = types.SimpleNamespace(exhausted=False)
         goal.budget_exhausted = lambda: goal.exhausted
         original = manager.call_tool_data
 
         def call_then_stop(*args, **kwargs):
             data = original(*args, **kwargs)
-            cancel.set() if stop == "cancel" else setattr(goal, "exhausted", True)
+            goal.exhausted = True
             return data
 
         monkeypatch.setattr(manager, "call_tool_data", call_then_stop)
@@ -807,12 +832,10 @@ class TestStops:
             except st.BridgeError as e:
                 print('stopped:', e, flush=True)
             """,
-            cancel_flag=cancel if stop == "cancel" else None,
             goal_state=goal,
         )
         assert "hello world" in out
-        if stop == "budget":
-            assert _body(out).endswith("stopped: the goal's budget is exhausted")
+        assert _body(out).endswith("stopped: the goal's budget is exhausted")
         assert _outcomes(_event(report)) == ["ok", "stopped"]
 
     def test_cancel_gives_up_on_a_call_in_flight(self, manager, tmp_path):
