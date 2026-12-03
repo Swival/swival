@@ -7270,12 +7270,21 @@ def build_parser():
     )
     parser = argparse.ArgumentParser(
         prog="swival",
-        usage=("%(prog)s [options] [task]\n       %(prog)s [options] < task.md"),
+        usage=(
+            "%(prog)s [options] [task]\n"
+            "       %(prog)s [options] < task.md\n"
+            "       %(prog)s --reviewer-mode [options] BASE_DIR < answer.txt"
+        ),
         description=(
             "A CLI coding agent with tool-calling, sandboxed file access, and "
             "multi-provider LLM support.\n"
+            "\n"
             "Pass a task as a positional argument, pipe it on stdin, or omit it on a "
-            "terminal to start an interactive session."
+            "terminal to start an interactive session.\n"
+            "\n"
+            "To use Swival as a read-only reviewer for another harness, pass --reviewer-mode:\n"
+            '  SWIVAL_TASK="Fix the login bug" swival --reviewer-mode . < answer.txt\n'
+            "  swival --reviewer-mode --objective task.md . < answer.txt"
         ),
         epilog=help_examples,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -7287,7 +7296,7 @@ def build_parser():
         nargs="?",
         default=None,
         metavar="TASK",
-        help="Task to run. If omitted on a terminal, starts an interactive session. If stdin is piped, reads the task from it.",
+        help="Task to run (or BASE_DIR with --reviewer-mode). If omitted on a terminal, starts an interactive session. If stdin is piped, reads the task from it.",
     )
 
     modes = parser.add_argument_group("Modes")
@@ -7861,6 +7870,16 @@ def build_parser():
         action="store_true",
         help="Start an interactive session (automatic when no task is given on a terminal).",
     )
+    modes.add_argument(
+        "--reviewer-mode",
+        action="store_true",
+        default=False,
+        help="Review an answer from stdin with read-only workspace tools "
+        "(no edits, commands, or history). Positional argument: BASE_DIR; "
+        "task: SWIVAL_TASK or --objective FILE (optional: --verify FILE, "
+        "--review-prompt TEXT). Feedback on stdout; "
+        "exit 0=accept, 1=retry, 2=error. See examples below.",
+    )
     review_group.add_argument(
         "--report",
         type=str,
@@ -7888,15 +7907,6 @@ def build_parser():
         default=_UNSET,
         help="Reviewer command (shell-split). Called after each answer with base_dir as argument "
         "and answer on stdin. Exit 0=accept, 1=retry with stdout as feedback, 2=reviewer error.",
-    )
-    review_group.add_argument(
-        "--reviewer-mode",
-        action="store_true",
-        default=False,
-        help="Review an answer from stdin with read-only workspace tools. "
-        "Positional argument: BASE_DIR; "
-        "task: SWIVAL_TASK or --objective. Feedback on stdout; "
-        "exit 0=accept, 1=retry, 2=error. See examples below.",
     )
     review_group.add_argument(
         "--self-review",
