@@ -616,6 +616,42 @@ class TestAgentLoop:
         assert data["agent"]["output"]["tool_arguments"]["read_file"]["calls"] == 1
         assert data["summary"]["input"]["tool_results"] == {}
 
+    def test_summary_requests_keep_the_configured_user_agent(self, tmp_path):
+        from swival.agent import SUMMARY_OUTPUT_TOKENS, CompactionState, run_agent_loop
+        from swival.tools import TOOLS
+
+        (tmp_path / "a.txt").write_text("hello\n")
+        read_call = types.SimpleNamespace(
+            id="r1",
+            function=types.SimpleNamespace(
+                name="read_file", arguments='{"file_path": "a.txt"}'
+            ),
+        )
+        replies = [_response(content=None, tool_calls=[read_call]), _response("done")]
+        summary_headers = []
+
+        def fake(**kwargs):
+            if kwargs.get("max_tokens") == SUMMARY_OUTPUT_TOKENS:
+                summary_headers.append(kwargs["extra_headers"])
+                return _response("summary of the work")
+            return replies.pop(0)
+
+        llm_kwargs = {"provider": "generic", "api_key": None, "user_agent": "custom/1"}
+        with patch("litellm.completion", side_effect=fake):
+            run_agent_loop(
+                [
+                    {"role": "system", "content": "sys"},
+                    {"role": "user", "content": "read a.txt"},
+                ],
+                [t for t in TOOLS if t["function"]["name"] == "read_file"],
+                **_loop_kwargs(
+                    tmp_path,
+                    llm_kwargs=llm_kwargs,
+                    compaction_state=CompactionState(checkpoint_interval=1),
+                ),
+            )
+        assert [h["User-Agent"] for h in summary_headers] == ["custom/1"]
+
     def test_nested_loop_files_under_subagent(self, tmp_path):
         from swival.agent import run_agent_loop
 

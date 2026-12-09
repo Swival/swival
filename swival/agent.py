@@ -11225,8 +11225,9 @@ def _run_agent_loop(
     if _need_secondary_wrapper:
 
         def _call_llm_for_secondary(*args, **kwargs):
-            if _secondary_user_agent is not None:
-                kwargs.setdefault("user_agent", _secondary_user_agent)
+            # The summary helpers pass user_agent=None when they have none of their own.
+            if kwargs.get("user_agent") is None:
+                kwargs["user_agent"] = _secondary_user_agent
             if llm_filter is not None:
                 kwargs.setdefault("llm_filter", llm_filter)
                 kwargs.setdefault("call_kind", "summary")
