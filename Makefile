@@ -39,7 +39,8 @@ dist: clean
 	rm -rf dist/src
 
 sign:
-	minisign -Sm dist/*.tar.gz dist/*.whl
+	minisign -s ~/.minisign/minisign.key -Sm dist/*.tar.gz dist/*.whl
+	minisign -s ~/.minisign/minisign2.key -Sm dist/*.tar.gz dist/*.whl
 
 release:
 	git diff --quiet HEAD || { echo "Commit local changes first" >&2; exit 1; }
