@@ -63,6 +63,9 @@ _BACKGROUND_DESCRIPTION = (
     "watchers, and other processes that do not exit on their own."
 )
 
+# Parameter descriptions go out with every request, so keep each one to a single sentence.
+#
+# Only spell out a rule when the model couldn't learn it from an error message, like the timeout and argv rules of the command tools.
 TOOLS = [
     {
         "type": "function",
@@ -85,27 +88,18 @@ TOOLS = [
                     },
                     "offset": {
                         "type": "integer",
-                        "description": (
-                            "1-based line number to start reading from. Defaults to 1."
-                        ),
+                        "description": "1-based line number to start reading from.",
                         "default": 1,
                     },
                     "limit": {
                         "type": "integer",
-                        "description": (
-                            "Maximum number of lines to return. Defaults to 2000."
-                        ),
+                        "description": "Maximum number of lines to return.",
                         "default": 2000,
                     },
                     "tail_lines": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": (
-                            "Number of lines to return from the end of the file. "
-                            "Mutually exclusive with offset; pass at most one of the two. "
-                            "To paginate within the tail, use the offset from the continuation hint "
-                            "in a follow-up call (without tail_lines)."
-                        ),
+                        "description": "Number of lines to return from the end of the file.",
                     },
                 },
                 "required": ["file_path"],
@@ -137,24 +131,18 @@ TOOLS = [
                                 },
                                 "offset": {
                                     "type": "integer",
-                                    "description": (
-                                        "1-based line number to start from. Defaults to 1."
-                                    ),
+                                    "description": "1-based line number to start from.",
                                     "default": 1,
                                 },
                                 "limit": {
                                     "type": "integer",
-                                    "description": (
-                                        "Maximum number of lines to return. Defaults to 2000."
-                                    ),
+                                    "description": "Maximum number of lines to return.",
                                     "default": 2000,
                                 },
                                 "tail_lines": {
                                     "type": "integer",
                                     "minimum": 1,
-                                    "description": (
-                                        "Number of lines to return from the end of the file. Mutually exclusive with offset; pass at most one of the two."
-                                    ),
+                                    "description": "Number of lines to return from the end of the file.",
                                 },
                             },
                             "required": ["file_path"],
@@ -186,14 +174,11 @@ TOOLS = [
                     },
                     "content": {
                         "type": "string",
-                        "description": "The content to write. Do not set with move_from.",
+                        "description": "The content to write.",
                     },
                     "move_from": {
                         "type": "string",
-                        "description": (
-                            "Source path to atomically rename to file_path. Do not set with content. "
-                            "If the destination already exists, it must have been read or written first."
-                        ),
+                        "description": "Source path to atomically rename to file_path.",
                     },
                 },
                 "required": ["file_path"],
@@ -219,11 +204,7 @@ TOOLS = [
                     },
                     "old_string": {
                         "type": "string",
-                        "description": (
-                            "The exact text to find and replace. If the text appears "
-                            "more than once, include line_number from read_file or use "
-                            "a larger unique old_string."
-                        ),
+                        "description": "The exact text to find and replace.",
                     },
                     "new_string": {
                         "type": "string",
@@ -236,19 +217,11 @@ TOOLS = [
                     },
                     "line_number": {
                         "type": "integer",
-                        "description": (
-                            "1-based line number from read_file. When old_string matches "
-                            "multiple times, only replace the match that touches this line."
-                        ),
+                        "description": "1-based line number from read_file.",
                     },
                     "checksum": {
                         "type": "string",
-                        "description": (
-                            "Optional. The latest checksum trailer reported for this path "
-                            "by read_file, write_file, or a previous edit_file. If supplied, "
-                            "the edit fails unless the file still hashes to that value, "
-                            "catching changes since you last saw it."
-                        ),
+                        "description": "The latest checksum trailer reported for this path by read_file, write_file, or a previous edit_file.",
                     },
                 },
                 "required": ["file_path", "old_string", "new_string"],
@@ -274,10 +247,7 @@ TOOLS = [
                     },
                     "path": {
                         "type": "string",
-                        "description": (
-                            "File or directory to search in, relative to base "
-                            'directory. Defaults to "." (base directory).'
-                        ),
+                        "description": "File or directory to search in, relative to base directory.",
                         "default": ".",
                     },
                 },
@@ -302,10 +272,7 @@ TOOLS = [
                     },
                     "path": {
                         "type": "string",
-                        "description": (
-                            "File or directory to search in, relative to base "
-                            'directory. Defaults to "." (base directory).'
-                        ),
+                        "description": "File or directory to search in, relative to base directory.",
                         "default": ".",
                     },
                     "include": {
@@ -346,30 +313,21 @@ TOOLS = [
                 "properties": {
                     "thought": {
                         "type": "string",
-                        "description": "Your current thinking step. Max 10000 characters.",
+                        "description": "Your current thinking step.",
                     },
                     "thought_number": {
                         "type": "integer",
-                        "description": (
-                            "Current step number (1-based). "
-                            "Optional — auto-increments if omitted."
-                        ),
+                        "description": "Current step number (1-based).",
                         "minimum": 1,
                     },
                     "total_thoughts": {
                         "type": "integer",
-                        "description": (
-                            "Estimated total steps needed. "
-                            "Optional — defaults to 3 on first call, then carries forward."
-                        ),
+                        "description": "Estimated total steps needed.",
                         "minimum": 1,
                     },
                     "next_thought_needed": {
                         "type": "boolean",
-                        "description": (
-                            "true if you need more thinking steps, false when done. "
-                            "Optional — defaults to true."
-                        ),
+                        "description": "true if you need more thinking steps, false when done.",
                     },
                     "mode": {
                         "type": "string",
@@ -383,26 +341,17 @@ TOOLS = [
                     },
                     "revises_thought": {
                         "type": "integer",
-                        "description": (
-                            "Which thought number is being revised. "
-                            'Used with mode="revision".'
-                        ),
+                        "description": "Which thought number is being revised.",
                         "minimum": 1,
                     },
                     "branch_from_thought": {
                         "type": "integer",
-                        "description": (
-                            "Thought number to branch from. "
-                            'Used with mode="branch", together with branch_id.'
-                        ),
+                        "description": "Thought number to branch from.",
                         "minimum": 1,
                     },
                     "branch_id": {
                         "type": "string",
-                        "description": (
-                            "Label for the branch (e.g. 'approach-b'). "
-                            'Used with mode="branch", together with branch_from_thought.'
-                        ),
+                        "description": "Label for the branch (e.g. 'approach-b').",
                         "minLength": 1,
                         "maxLength": 50,
                     },
@@ -465,10 +414,7 @@ TOOLS = [
                     },
                     "question": {
                         "type": "string",
-                        "description": (
-                            "Optional question about the image. "
-                            "If omitted, describe what you see."
-                        ),
+                        "description": "Optional question about the image.",
                     },
                 },
                 "required": ["image_path"],
@@ -661,10 +607,7 @@ OUTLINE_TOOL = {
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": (
-                        "Path to a file or directory to outline. A directory "
-                        "produces a shallow survey of its source files."
-                    ),
+                    "description": "Path to a file or directory to outline.",
                 },
                 "depth": {
                     "type": "integer",
@@ -841,10 +784,7 @@ PYTHON_TOOL = {
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": (
-                        "Python source to execute. Passed verbatim to the "
-                        "interpreter as the argument to `-c`."
-                    ),
+                    "description": "Python source to execute.",
                 },
                 "timeout": {
                     "type": "integer",
