@@ -2,6 +2,13 @@
 
 All notable user-facing changes to Swival.
 
+## 1.9.9
+
+- ChatGPT requests now send a per-session prompt cache key, so turns within the same session reuse the prompt cache instead of starting fresh on every request.
+- Compaction and continue-file summaries now give reasoning models a larger output budget and discard responses cut off by the token limit instead of saving truncated thoughts.
+  Summary requests also forward the configured user agent.
+- Built-in tool parameter descriptions are shorter, cutting per-turn input token overhead.
+
 ## 1.9.8
 
 - The REPL status line and input frame look way better during turns.
