@@ -1744,7 +1744,6 @@ class TestOutputCaps:
 
         limit = tools_mod.get_tool_schema("read_file")["properties"]["limit"]
         assert limit["default"] == 500
-        assert "500" in limit["description"]
         batch = tools_mod.get_tool_schema("read_multiple_files")
         batch_limit = batch["properties"]["files"]["items"]["properties"]["limit"]
         assert batch_limit["default"] == 500

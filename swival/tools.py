@@ -1025,14 +1025,10 @@ def set_output_caps(max_lines: int, max_kb: int) -> None:
     MAX_READ_LINES = max_lines
     MAX_OUTPUT_BYTES = max_kb * 1024
 
-    description = f"Maximum number of lines to return. Defaults to {max_lines}."
-    limit_schema = get_tool_schema("read_file")["properties"]["limit"]
-    limit_schema["default"] = max_lines
-    limit_schema["description"] = description
+    get_tool_schema("read_file")["properties"]["limit"]["default"] = max_lines
     batch_schema = get_tool_schema("read_multiple_files")
     batch_limit = batch_schema["properties"]["files"]["items"]["properties"]["limit"]
     batch_limit["default"] = max_lines
-    batch_limit["description"] = description
 
 
 def _clip_line(line: str) -> str:
