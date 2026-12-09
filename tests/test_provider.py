@@ -299,12 +299,15 @@ class TestCallLlmRouting:
                 False,
                 provider="openrouter",
                 api_key="sk_or_test_key",
+                session_id="sess-1",
             )
             mock_comp.assert_called_once()
             kwargs = mock_comp.call_args
             assert kwargs[1]["model"] == "openrouter/openrouter/free"
             assert kwargs[1]["api_key"] == "sk_or_test_key"
             assert "api_base" not in kwargs[1]
+            # OpenRouter would pin the conversation to whichever upstream answered first, and that one may not cache at all.
+            assert "prompt_cache_key" not in kwargs[1]
 
     def test_openrouter_with_base_url(self):
         with patch("litellm.completion") as mock_comp:
@@ -2306,6 +2309,40 @@ class TestChatGPTRouting:
         assert info["mode"] == "responses"
         assert info["litellm_provider"] == "chatgpt"
         assert info["max_input_tokens"] > 0
+
+    def _cache_session_call(self, **kwargs):
+        call_llm(
+            None,
+            "gpt-5.5",
+            [{"role": "user", "content": "hi"}],
+            5,
+            None,
+            None,
+            None,
+            None,
+            False,
+            provider="chatgpt",
+            session_id="sess-1",
+            max_retries=1,
+            **kwargs,
+        )
+
+    def test_conversation_keeps_one_cache_session(self, anthropic_wire, chatgpt_login):
+        # This goes through LiteLLM, so an upgrade that stops sending the header fails here.
+        replies, sent = anthropic_wire
+        replies.append((400, {"error": {"message": "recorded"}}))
+        with pytest.raises(AgentError):
+            self._cache_session_call()
+        assert [r["url"] for r in sent] == [
+            "https://chatgpt.com/backend-api/codex/responses"
+        ]
+        assert sent[0]["headers"]["session_id"] == "sess-1"
+
+    def test_no_cache_session_without_prompt_caching(self):
+        with patch("litellm.completion") as mock_comp:
+            mock_comp.return_value = self._mock_response()
+            self._cache_session_call(prompt_cache=False)
+        assert "prompt_cache_key" not in mock_comp.call_args[1]
 
 
 # ---------------------------------------------------------------------------

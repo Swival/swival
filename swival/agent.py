@@ -6671,6 +6671,10 @@ def call_llm(
         }
         _skip_params = {"top_p", "seed"}
         _skip_tool_choice = True
+        # ChatGPT only reuses its prompt cache within a session.
+        # Without this, every request would start a new one.
+        if prompt_cache and session_id:
+            kwargs["prompt_cache_key"] = session_id
         if api_key:
             kwargs["api_key"] = api_key
         if base_url:
