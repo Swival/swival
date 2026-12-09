@@ -565,7 +565,7 @@ def _loop_kwargs(tmp_path, **overrides):
 
 class TestAgentLoop:
     def test_agent_and_summary_requests_are_attributed(self, tmp_path):
-        from swival.agent import CompactionState, run_agent_loop
+        from swival.agent import SUMMARY_OUTPUT_TOKENS, CompactionState, run_agent_loop
         from swival.tools import TOOLS
 
         (tmp_path / "a.txt").write_text("hello exposure\n" * 20)
@@ -578,7 +578,10 @@ class TestAgentLoop:
         replies = [_response(content=None, tool_calls=[read_call]), _response("done")]
 
         def fake(**kwargs):
-            if kwargs.get("max_tokens") == 512 and "tools" not in kwargs:
+            if (
+                kwargs.get("max_tokens") == SUMMARY_OUTPUT_TOKENS
+                and "tools" not in kwargs
+            ):
                 return _response("summary of the work")
             return replies.pop(0)
 

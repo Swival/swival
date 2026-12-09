@@ -1714,7 +1714,9 @@ class TestDropToolsEmergencyRetry:
 
 
 class TestSummarizeTurns:
-    def _make_mock_call_llm(self, content="Summary of dropped turns."):
+    def _make_mock_call_llm(
+        self, content="Summary of dropped turns.", finish_reason="stop"
+    ):
         """Return a mock call_llm that returns a successful response."""
 
         def mock_fn(
@@ -1734,7 +1736,7 @@ class TestSummarizeTurns:
         ):
             return (
                 SimpleNamespace(content=content),
-                "stop",
+                finish_reason,
             )
 
         return mock_fn
@@ -1782,6 +1784,19 @@ class TestSummarizeTurns:
             provider="lmstudio",
         )
         assert result == "The agent read foo.py and searched for TODOs."
+
+    def test_returns_none_when_cut_off(self):
+        result = summarize_turns(
+            self._sample_turns(),
+            self._make_mock_call_llm("Let me think about what", "length"),
+            model_id="test",
+            base_url="http://localhost",
+            api_key="key",
+            top_p=None,
+            seed=None,
+            provider="lmstudio",
+        )
+        assert result is None
 
     def test_returns_none_on_context_overflow(self):
         turns = self._sample_turns()

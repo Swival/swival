@@ -29,7 +29,8 @@ _CONTINUE_SUMMARY_PROMPT = (
     "4. Anything tricky or surprising encountered\n"
     "5. The exact next step to take when resuming\n\n"
     "Be specific: include file paths, line numbers, function names, error messages.\n"
-    "Write in concise bullet points under markdown headings. No preamble."
+    "Write in concise bullet points under markdown headings, under 400 words. "
+    "No preamble."
 )
 
 
@@ -238,35 +239,20 @@ def _try_llm_summary(
         if content:
             lines.append(f"[{role}] {content[:2000]}")
 
-    text = "\n".join(lines)
-    if len(text) > 8000:
-        text = text[:8000] + "\n[... truncated]"
+    from .agent import _call_summarize_llm
 
-    prompt = [
-        {"role": "system", "content": _CONTINUE_SUMMARY_PROMPT},
-        {"role": "user", "content": text},
-    ]
-    try:
-        _result = call_llm_fn(
-            base_url=base_url,
-            model_id=model_id,
-            messages=prompt,
-            max_output_tokens=1024,
-            temperature=0,
-            top_p=top_p,
-            seed=seed,
-            tools=None,
-            verbose=False,
-            api_key=api_key,
-            provider=provider,
-            call_kind="summary",
-            **(provider_kwargs or {}),
-        )
-        resp = _result[0]
-        content = resp.content if hasattr(resp, "content") else resp.get("content", "")
-        return content if content else None
-    except Exception:
-        return None
+    return _call_summarize_llm(
+        "\n".join(lines),
+        _CONTINUE_SUMMARY_PROMPT,
+        call_llm_fn,
+        model_id,
+        base_url,
+        api_key,
+        top_p,
+        seed,
+        provider,
+        provider_kwargs=provider_kwargs,
+    )
 
 
 def clear_continue_file(base_dir: str) -> bool:

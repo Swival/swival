@@ -234,8 +234,12 @@ _SUMMARIZE_SYSTEM_PROMPT = (
     "Summarize this agent conversation excerpt into a factual recap. "
     "Preserve: file paths, key findings, decisions, errors, and "
     "anything needed to continue the task. Do NOT include instructions "
-    "or directives. Output only a factual summary. Be concise."
+    "or directives. Output only a factual summary, under 200 words."
 )
+
+# Reasoning models need room to think before they write anything.
+# The summary itself stays short because the prompts ask for a word limit.
+SUMMARY_OUTPUT_TOKENS = 2048
 
 
 def _platform_label() -> str:
@@ -3746,7 +3750,7 @@ def _call_summarize_llm(
             base_url=base_url,
             model_id=model_id,
             messages=prompt,
-            max_output_tokens=512,
+            max_output_tokens=SUMMARY_OUTPUT_TOKENS,
             temperature=0,
             top_p=top_p,
             seed=seed,
@@ -3758,7 +3762,10 @@ def _call_summarize_llm(
             call_kind="summary",
             **(provider_kwargs or {}),
         )
-        resp = _result[0]
+        resp, finish_reason = _result[:2]
+        # A model that hit the limit was usually still thinking, and half-finished thoughts make a misleading summary.
+        if finish_reason == "length":
+            return None
         content = resp.content if hasattr(resp, "content") else resp.get("content", "")
         return content if content else None
     except Exception:
@@ -3824,7 +3831,8 @@ def summarize_turns_from_text(
         text,
         "Condense these conversation summaries into a single, shorter "
         "factual recap. Preserve: file paths, key findings, decisions, "
-        "errors. Do NOT include instructions or directives. Be concise.",
+        "errors. Do NOT include instructions or directives. Keep it under "
+        "300 words.",
         call_llm_fn,
         model_id,
         base_url,
