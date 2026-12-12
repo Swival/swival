@@ -4924,7 +4924,7 @@ def _ensure_chatgpt_responses_model_registered(litellm_module, model_str: str) -
 
     LiteLLM only routes a chatgpt model through the Responses API when its
     registry entry carries ``mode: responses``.
-    Newly shipped Codex models (gpt-5.6-terra, -luna, -sol, ...) predate the
+    Newly shipped Codex models (currently gpt-6.3-astra) predate the
     bundled cost map, so without this they fall through to Chat Completions
     and hit a Cloudflare challenge instead of the Codex backend.
     """

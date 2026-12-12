@@ -292,8 +292,11 @@ def test_chatgpt_catalog_includes_new_codex_models():
         "gpt-6-luna",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     ):
         assert expected in ids
+    astra = next(e for e in catalog.entries if e.id == "gpt-6.3-astra")
+    assert astra.context_length == 922_000
     # No duplicates, and entries stay sorted by id.
     assert len(ids) == len(set(ids))
     assert ids == sorted(ids)
