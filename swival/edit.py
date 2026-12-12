@@ -54,6 +54,8 @@ def _line_at_offset(content: str, offset: int) -> int:
 
     Uses ``splitlines`` semantics to agree with read_file and grep output.
     """
+    if content[offset - 1 : offset + 1] == "\r\n":
+        offset -= 1
     return len((content[:offset] + "x").splitlines())
 
 
@@ -130,6 +132,8 @@ def _fuzzy_match_spans(
     spans = []
     for i in _fuzzy_match_indices(content_lines, prepped_old, old_len, prep):
         start = sum(len(content_lines[k]) + 1 for k in range(i))
+        if start == len(content):
+            break
         end = start + sum(len(content_lines[i + k]) + 1 for k in range(old_len))
         if not old_string.endswith("\n") and end > 0 and end <= len(content) + 1:
             end -= 1

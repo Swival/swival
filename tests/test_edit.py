@@ -181,6 +181,14 @@ class TestFuzzyMatching:
 class TestEdgeCases:
     """Unusual content shapes."""
 
+    @pytest.mark.parametrize("content", ["", "a\n"])
+    def test_fuzzy_match_requires_a_real_line(self, content):
+        with pytest.raises(ValueError, match="old_string not found"):
+            replace(content, "  ", "X")
+
+    def test_fuzzy_match_finds_one_blank_line(self):
+        assert replace("a\n\n", "  ", "X") == "a\nX\n"
+
     def test_single_line_no_newline(self):
         content = "only line"
         result = replace(content, "only", "first")
@@ -199,6 +207,10 @@ class TestEdgeCases:
 
 class TestLineNumberTargeting:
     """Line-number targeting for disambiguating repeated matches."""
+
+    def test_crlf_terminator_belongs_to_previous_line(self):
+        result = replace("a\r\na\r\n", "a\r\n", "X\r\n", line_number=2)
+        assert result == "a\r\nX\r\n"
 
     def test_exact_duplicate_select_second(self):
         content = "aaa\nbbb\naaa\nccc\n"
