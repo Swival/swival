@@ -63,6 +63,7 @@ _DEFAULT_METRICS: dict[str, int] = {
     "parse_failures_expansion": 0,
     "repair_successes": 0,
     "repair_failures": 0,
+    "unformatted_replies": 0,
     "analytical_retries": 0,
     "multiline_continuations": 0,
     "lenient_corrections": 0,
@@ -1592,6 +1593,30 @@ def _phase1_source_inventory(tracked: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _record_keys(rec_schema: RecordSchema) -> set[str]:
+    return {
+        k.lower()
+        for group in (
+            rec_schema.required,
+            rec_schema.optional,
+            rec_schema.repeated,
+            rec_schema.multiline,
+            rec_schema.booleans,
+        )
+        for k in group
+    }
+
+
+def _looks_like_records(text: str, rec_schema: RecordSchema) -> bool:
+    if "@@" in text:
+        return True
+    keys = _record_keys(rec_schema)
+    return any(
+        (kv := _RECORD_KV_RE.match(line)) and kv.group(1).lower() in keys
+        for line in text.splitlines()
+    )
+
+
 def _parse_records(
     text: str,
     schema: PhaseSchema,
@@ -1626,17 +1651,7 @@ def _parse_records(
 
     rec_schema = schema.record
     target_name = rec_schema.name.lower()
-    known_keys: set[str] = {
-        k.lower()
-        for group in (
-            rec_schema.required,
-            rec_schema.optional,
-            rec_schema.repeated,
-            rec_schema.multiline,
-            rec_schema.booleans,
-        )
-        for k in group
-    }
+    known_keys = _record_keys(rec_schema)
     repeated_map = {k.lower(): v for k, v in rec_schema.repeated.items()}
     multiline_keys = {k.lower() for k in rec_schema.multiline}
 
@@ -1852,6 +1867,7 @@ _PARSE_FAILURE_BREAKDOWN: tuple[tuple[str, str], ...] = (
 _METRIC_LABELS: tuple[tuple[str, str], ...] = (
     ("repair_successes", "repairs succeeded"),
     ("repair_failures", "repairs failed"),
+    ("unformatted_replies", "prose replies (likely refusals)"),
     ("analytical_retries", "analytical retries"),
     ("multiline_continuations", "multiline continuations"),
     ("lenient_corrections", "lenient corrections"),
@@ -1937,7 +1953,10 @@ def _parse_records_with_repair(
     worked_example: str,
     metrics: dict[str, int],
 ) -> list[dict]:
-    """Parse records, falling back to one LLM repair pass on failure."""
+    """Parse records, falling back to one LLM repair pass on failure.
+
+    Empty replies and plain prose (usually the model refusing) are not repaired, because the repair model would make up the easiest answer, like "no findings" or "false positive".
+    """
     try:
         result = _parse_records(raw, schema, metrics=metrics)
         _debug_log("records_parse_ok", record_type=schema.record.name)
@@ -1952,14 +1971,18 @@ def _parse_records_with_repair(
             raw_len=len(raw),
             raw_preview=raw[:3000],
         )
-        _ui_info(None, f"  parse failed ({error_msg}), attempting repair...")
+        if not raw.strip():
+            raise
+        if not _looks_like_records(raw, schema.record):
+            _bump_metric(metrics, "unformatted_replies")
+            excerpt = " ".join(raw.split())[:100]
+            raise ValueError(f'no records, likely a refusal: "{excerpt}"') from None
         try:
             result = _repair_records_response(
                 ctx, raw, error_msg, worked_example, schema, metrics=metrics
             )
             _bump_metric(metrics, "repair_successes")
             _debug_log("records_repair_ok", record_type=schema.record.name)
-            _ui_info(None, "  repair succeeded")
             return result
         except ValueError as repair_err:
             _bump_metric(metrics, "repair_failures")
@@ -1968,7 +1991,6 @@ def _parse_records_with_repair(
                 record_type=schema.record.name,
                 error=str(repair_err),
             )
-            _ui_info(None, "  repair failed")
             raise
 
 

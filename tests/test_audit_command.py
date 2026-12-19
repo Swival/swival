@@ -1766,7 +1766,15 @@ class TestParseRecordsWithRepair:
         assert result == []
         assert metrics["parse_failures"] == 0
 
-    def test_repair_succeeds(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "@@ finding @@\ntitle: incomplete\n",
+            "title: t\nseverity: low\nlocation: x.py:1\nclaim: c\n",
+        ],
+        ids=["incomplete-record", "missing-header"],
+    )
+    def test_repair_succeeds(self, monkeypatch, raw):
         from types import SimpleNamespace
 
         metrics = {"parse_failures": 0, "repair_successes": 0, "repair_failures": 0}
@@ -1776,7 +1784,7 @@ class TestParseRecordsWithRepair:
         )
         result = _parse_records_with_repair(
             ctx=SimpleNamespace(),
-            raw="@@ finding @@\ntitle: incomplete\n",
+            raw=raw,
             schema=self._SCHEMA,
             worked_example=self._EXAMPLE,
             metrics=metrics,
@@ -1806,6 +1814,16 @@ class TestParseRecordsWithRepair:
         assert metrics["parse_failures"] == 1
         assert metrics["repair_failures"] == 1
         assert metrics["repair_successes"] == 0
+
+    def test_empty_reply_is_not_repaired(self):
+        with pytest.raises(ValueError, match="empty LLM response"):
+            _parse_records_with_repair(
+                ctx=None,
+                raw="",
+                schema=self._SCHEMA,
+                worked_example=self._EXAMPLE,
+                metrics={},
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -3104,64 +3122,73 @@ class TestStatePersistence:
 # ---------------------------------------------------------------------------
 
 
+def _deep_review_setup(monkeypatch, tmp_path, priority):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "swival.audit._git_show", lambda path, base_dir: "eval(input())"
+    )
+    scope = AuditScope(
+        branch="main",
+        commit="abc123",
+        tracked_files=["a.py"],
+        mandatory_files=["a.py"],
+        focus=[],
+    )
+    state = AuditRunState(
+        run_id="x",
+        scope=scope,
+        queued_files=["a.py"],
+        triage_records={
+            "a.py": TriageRecord(
+                path="a.py",
+                priority=priority,
+                confidence="high",
+                bug_classes=["unsafe_data_flow"],
+                summary="x",
+                relevant_symbols=[],
+                suspicious_flows=[],
+                needs_followup=False,
+            )
+        },
+        repo_profile={"summary": "tiny repo"},
+        import_index={},
+        caller_index={},
+        state_dir=tmp_path,
+    )
+    return state, SimpleNamespace(base_dir=str(tmp_path), loop_kwargs={})
+
+
 class TestDeepReviewRecovery:
-    def test_deep_review_repairs_malformed_inventory_records(
-        self, monkeypatch, tmp_path
-    ):
-        from types import SimpleNamespace
-        from swival.audit import _deep_review_one
+    @pytest.mark.parametrize(
+        "reply, refused",
+        [
+            ("@@ finding @@\ntitle: incomplete\n", False),
+            (
+                "I can review this file for memory safety, but I can't report ways to bypass it.",
+                True,
+            ),
+        ],
+        ids=["malformed", "refusal"],
+    )
+    def test_unparseable_inventory(self, monkeypatch, tmp_path, reply, refused):
+        from swival.audit import _RECORD_REPAIR_SYSTEM, _deep_review_one
 
-        scope = AuditScope(
-            branch="main",
-            commit="abc123",
-            tracked_files=["a.py"],
-            mandatory_files=["a.py"],
-            focus=[],
-        )
-        state = AuditRunState(
-            run_id="x",
-            scope=scope,
-            queued_files=["a.py"],
-            triage_records={
-                "a.py": TriageRecord(
-                    path="a.py",
-                    # MEDIUM so the ESCALATE_HIGH empty-inventory second
-                    # opinion stays out of this repair-focused test.
-                    priority="ESCALATE_MEDIUM",
-                    confidence="high",
-                    bug_classes=["unsafe_data_flow"],
-                    summary="x",
-                    relevant_symbols=[],
-                    suspicious_flows=[],
-                    needs_followup=True,
-                )
-            },
-            repo_profile={"summary": "tiny repo"},
-            import_index={},
-            caller_index={},
-            state_dir=tmp_path,
-        )
-        ctx = SimpleNamespace(base_dir=str(tmp_path), loop_kwargs={})
-        calls = {"n": 0}
+        # MEDIUM so an empty result doesn't trigger the second-opinion re-ask.
+        state, ctx = _deep_review_setup(monkeypatch, tmp_path, "ESCALATE_MEDIUM")
 
-        monkeypatch.setattr(
-            "swival.audit._git_show", lambda path, base_dir: "print('x')"
-        )
-
+        # The repair pass answering "no findings" to a refusal is what happened with gpt-6.2-sol on libsodium.
         def fake_call(ctx, messages, *args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return "@@ finding @@\ntitle: incomplete\n"
-            return "@@ none @@"
+            if messages[0]["content"] == _RECORD_REPAIR_SYSTEM:
+                return "@@ none @@"
+            return reply
 
         monkeypatch.setattr("swival.audit._call_audit_llm", fake_call)
 
         result = _deep_review_one("a.py", state, ctx)
-        assert result.error is None
-        assert result.findings == []
-        assert calls["n"] == 2
-        assert state.metrics["parse_failures"] == 1
-        assert state.metrics["repair_successes"] == 1
+        assert (result.error is not None) == refused
+        assert state.metrics["repair_successes"] == (0 if refused else 1)
+        assert state.metrics["unformatted_replies"] == (2 if refused else 0)
 
 
 _3A_FINDING_RESPONSE = (
@@ -3190,47 +3217,11 @@ _3B_EXPANSION_RESPONSE = (
 class TestHighNoneSecondOpinion:
     """One identical 3A re-ask when ESCALATE_HIGH triage meets an empty inventory."""
 
-    def _state(self, tmp_path, priority):
-        scope = AuditScope(
-            branch="main",
-            commit="abc123",
-            tracked_files=["a.py"],
-            mandatory_files=["a.py"],
-            focus=[],
-        )
-        return AuditRunState(
-            run_id="x",
-            scope=scope,
-            queued_files=["a.py"],
-            triage_records={
-                "a.py": TriageRecord(
-                    path="a.py",
-                    priority=priority,
-                    confidence="high",
-                    bug_classes=["unsafe_data_flow"],
-                    summary="x",
-                    relevant_symbols=[],
-                    suspicious_flows=[],
-                    needs_followup=False,
-                )
-            },
-            repo_profile={"summary": "tiny repo"},
-            import_index={},
-            caller_index={},
-            state_dir=tmp_path,
-        )
-
     def _run(self, monkeypatch, tmp_path, priority):
-        from types import SimpleNamespace
         from swival.audit import _phase3_deep_review
 
-        state = self._state(tmp_path, priority)
-        ctx = SimpleNamespace(base_dir=str(tmp_path), loop_kwargs={})
+        state, ctx = _deep_review_setup(monkeypatch, tmp_path, priority)
         counts = {"3a": 0}
-
-        monkeypatch.setattr(
-            "swival.audit._git_show", lambda path, base_dir: "eval(input())"
-        )
 
         def fake_call(ctx, messages, *args, **kwargs):
             task = kwargs.get("trace_task", "")
