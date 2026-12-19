@@ -2,6 +2,12 @@
 
 All notable user-facing changes to Swival.
 
+## Unreleased
+
+- When the server can't process an image the model just opened, Swival now drops the image, tells the model, and keeps going.
+  Before, it retried the same request a few times and then gave up.
+  This happened with mlx-serve, which answers "media encoding failed" when it runs out of GPU memory.
+
 ## 1.9.9
 
 - ChatGPT requests now send a per-session prompt cache key, so turns within the same session reuse the prompt cache instead of starting fresh on every request.

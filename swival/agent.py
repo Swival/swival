@@ -201,7 +201,8 @@ _VISION_CAPABILITY_PATTERNS = (
 )
 
 # Anything that mentions an image at all is worth one retry without it.
-_VISION_REJECTION_PATTERNS = ("image", *_VISION_CAPABILITY_PATTERNS)
+# mlx-serve says "media encoding failed" when it can't process an image.
+_VISION_REJECTION_PATTERNS = ("image", "media encoding", *_VISION_CAPABILITY_PATTERNS)
 
 # (api_base, model string) pairs that rejected an image. litellm's registry
 # knows nothing about most local models, so text-only ones are learned at
@@ -6107,6 +6108,13 @@ def _completion_with_retry(
                 coe = ContextOverflowError(f"context window exceeded (inferred): {e}")
                 coe._provider_retries = attempt
                 raise coe
+            elif (
+                isinstance(e, litellm.InternalServerError)
+                and _is_vision_rejection(e)
+                and _has_image_content(completion_kwargs["messages"])
+            ):
+                # Resending the same image won't help, so let the agent loop drop it.
+                retryable = False
             else:
                 retryable, reason = _is_transient(e), f"Network error: {e}"
             if not retryable or attempt == max_retries - 1:

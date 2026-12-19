@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import litellm
 import pytest
 
 from swival import agent, fmt
@@ -948,21 +949,53 @@ class TestImageRejectionRecovery:
         assert messages == before
 
     @pytest.mark.parametrize(
-        "text",
+        "rejection, sent_expected",
         [
-            "Your image was flagged as violating our usage policy.",
-            PROMPT_REJECTION + " The attached image was flagged.",
+            (
+                policy_violation(
+                    "Your image was flagged as violating our usage policy."
+                ),
+                [True, False],
+            ),
+            (
+                policy_violation(PROMPT_REJECTION + " The attached image was flagged."),
+                [True, False],
+            ),
+            (
+                litellm.InternalServerError(
+                    message="media encoding failed", llm_provider="openai", model="x"
+                ),
+                [True, False],
+            ),
+            (
+                litellm.RateLimitError(
+                    message="Rate limit reached on images per minute",
+                    llm_provider="openai",
+                    model="x",
+                ),
+                [True, True, False],
+            ),
         ],
-        ids=["image-policy-error", "prompt-rejection-naming-the-image"],
+        ids=[
+            "image-policy-error",
+            "prompt-rejection-naming-the-image",
+            "server-cannot-encode-the-image",
+            "rate-limit-naming-the-image",
+        ],
     )
-    def test_policy_rejection_naming_the_image_strips_it(self, tmp_path, text):
-        """The image is dropped right away instead of being sent again."""
+    def test_rejection_naming_the_image_strips_it(
+        self, tmp_path, rejection, sent_expected
+    ):
+        """The image is dropped instead of being sent again.
+
+        A rate limit still gets its normal retries first.
+        """
         messages = [{"role": "system", "content": "sys"}, _image_message()]
 
-        sent, outcome = self._run_provider(tmp_path, messages, policy_violation(text))
+        sent, outcome = self._run_provider(tmp_path, messages, rejection)
 
         assert outcome[0] == "done"
-        assert sent == [True, False]
+        assert sent == sent_expected
         assert not _has_image_content(messages)
 
     def test_unrelated_error_with_pending_image_is_not_retried(self, tmp_path):
