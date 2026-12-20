@@ -10,6 +10,7 @@ Swival supports local, hosted, and API-based model providers:
 - [Generic (OpenAI-compatible)](#generic-openai-compatible) — any OpenAI-compatible server
 - [Apple Foundation Models](#apple-foundation-models) — experimental, local Apple Foundation Models server
 - [Google Gemini API](#google-gemini-api) — Google's models via API key
+- [Google AI Subscription](#google-ai-subscription) - Google AI Pro/Ultra via Antigravity ACP
 - [Gemini Enterprise Agent Platform](#gemini-enterprise-agent-platform) — Gemini through Google Cloud (formerly Vertex AI)
 - [ChatGPT Plus/Pro](#chatgpt-pluspro) — OpenAI models via your existing subscription
 - [AWS Bedrock](#aws-bedrock) — models hosted on AWS
@@ -343,6 +344,45 @@ swival --provider google \
 When `--max-context-tokens` is not set, Swival auto-detects the context window from the model's known limits. If detection fails, context length is unknown and compaction may not trigger at the right time — set `--max-context-tokens` explicitly if you hit issues.
 
 `--base-url` overrides the default endpoint if you need a custom one.
+
+## Google AI Subscription
+
+Google AI Pro and Ultra subscriptions don't provide a direct API key for the `google` provider.
+
+Use them through Google's Antigravity CLI (`agy`) in Swival's [ACP client mode](acp.md#acp-client-acp-agent).
+
+Install `agy`, sign in once with `agy acp --login` (or `agy`), and add a profile to `~/.config/swival/config.toml`:
+
+```toml
+[profiles.neon]
+acp_agent = "agy acp --dangerously-skip-permissions"
+model = "gemini-4-neon"
+reasoning_effort = "high"
+acp_mode = "default"
+```
+
+Start it with `--profile`, or run `agy acp` directly:
+
+```sh
+swival --profile neon
+swival --acp-agent "agy acp --dangerously-skip-permissions"
+```
+
+Drop `--dangerously-skip-permissions` if you want to approve tool calls interactively.
+
+Use `/model`, `/mode`, and `/effort` in the REPL to change settings mid-session.
+
+Pass `--model`, `--reasoning-effort`, or `--acp-mode` on the command line to override the profile for one run.
+
+Swival acts as the terminal UI while `agy acp` runs the agent loop, tools, permissions, and sign-in.
+
+Swival forwards your global `~/.config/swival/AGENTS.md` and `~/.agents/AGENTS.md`, while `agy` reads project `AGENTS.md` files itself.
+
+`active_profile` can't point to an ACP profile, and Swival's sandbox and provider flags (`--files`, `--commands`, `--yolo`, `--sandbox`, `--provider`, and similar) are rejected.
+
+See [ACP](acp.md#acp-client-acp-agent) for all supported profile keys and commands.
+
+To use Swival's own agent loop instead, claim your plan's monthly Google Cloud credits in [Google AI Studio](https://aistudio.google.com/) and use [`google`](#google-gemini-api) or [`geap`](#gemini-enterprise-agent-platform).
 
 ## Gemini Enterprise Agent Platform
 

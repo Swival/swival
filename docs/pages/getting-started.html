@@ -282,15 +282,16 @@ swival &quot;Hello world&quot; --provider google --model gemini-3.8-flash
 <p>If you have a Google AI Pro or Google AI Ultra subscription, there are two ways to use it with Swival:</p>
 <h3 id="1-via-antigravitys-official-acp-server-agy-acp">1. Via Antigravity's official ACP server (<code>agy acp</code>)</h3>
 <p>To use Antigravity directly from Swival, install the Antigravity CLI (<code>agy</code>), sign in once with <code>agy acp --login</code> (or <code>agy</code>), and connect Swival as an interactive ACP client:</p>
-<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot;
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp --dangerously-skip-permissions&quot;
 </code></pre>
 <p>You can also save it as a profile in <code>~/.config/swival/config.toml</code>:</p>
 <pre><code class="language-toml">[profiles.agy]
-acp_agent = &quot;agy acp&quot;
+acp_agent = &quot;agy acp --dangerously-skip-permissions&quot;
 model = &quot;gemini-4-neon&quot;
 reasoning_effort = &quot;high&quot;
 acp_mode = &quot;default&quot;
 </code></pre>
+<p>Drop <code>--dangerously-skip-permissions</code> if you want to approve tool calls interactively.</p>
 <p>Then start it with <code>swival --profile agy</code>. Inside the REPL, use <code>/model</code>, <code>/mode</code>, and <code>/effort</code> to switch settings mid-session. Swival acts as an interactive terminal client while the unmodified <code>agy acp</code> binary owns the agent loop, tools, and Google sign-in. See the <a href="https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2">Google AI Developers Forum thread on official Antigravity ACP clients</a> for Terms of Service discussion. The external agent's own permission model applies here (Swival's <code>--files</code>, <code>--commands</code>, <code>--yolo</code>, and <code>--sandbox</code> flags are rejected). See <a href="acp.html">ACP</a> for details.</p>
 <h3 id="2-via-your-included-monthly-google-cloud-credits">2. Via your included monthly Google Cloud credits</h3>
 <p>If you want Gemini to drive Swival's own agent loop, tools, skills, and compaction, claim the monthly Google Cloud credits included with your Google AI Pro / Ultra plan in <a href="https://aistudio.google.com/">Google AI Studio</a> (via the Google Developer Program) and use an API key with <code>--provider google</code>, or Google Cloud credentials with <code>--provider geap</code>:</p>

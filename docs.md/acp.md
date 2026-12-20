@@ -10,8 +10,10 @@ Swival speaks the [Agent Client Protocol](https://agentclientprotocol.com) on `s
 Pass `--acp-agent CMD` to launch an unmodified ACP agent in a persistent interactive session, stream its responses and tool activity into Swival's REPL, and answer tool permission prompts directly in your terminal:
 
 ```sh
-swival --acp-agent "agy acp"
+swival --acp-agent "agy acp --dangerously-skip-permissions"
 ```
+
+Drop `--dangerously-skip-permissions` if you want to approve tool calls interactively.
 
 Such usage is explicitly allowed by Google, see the [Google AI Developers Forum thread on official Antigravity ACP clients](https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2).
 
@@ -22,7 +24,7 @@ Swival requires an interactive terminal on standard input and standard error in 
 Pass `--model`, `--reasoning-effort`, or `--acp-mode` to choose the agent's initial model, thinking level, or mode when supported by the agent:
 
 ```sh
-swival --acp-agent "agy acp" --model gemini-4-neon --reasoning-effort high --acp-mode default
+swival --acp-agent "agy acp --dangerously-skip-permissions" --model gemini-4-neon --reasoning-effort high --acp-mode default
 ```
 
 If an explicit model, mode, or thinking level is rejected by the agent, Swival exits with an error instead of falling back to a default.
@@ -41,7 +43,7 @@ Store an ACP agent as a named profile in `~/.config/swival/config.toml` or `swiv
 
 ```toml
 [profiles.agy]
-acp_agent = "agy acp"
+acp_agent = "agy acp --dangerously-skip-permissions"
 model = "gemini-4-neon"
 reasoning_effort = "high"
 acp_mode = "default"
@@ -78,7 +80,7 @@ Press `Ctrl-C` during a turn (or at a permission prompt) to cancel the current t
 To capture the protocol traffic and diagnostics for debugging, add `--acp-log`:
 
 ```sh
-swival --acp-agent "agy acp" --acp-log /tmp/swival-acp-client.log
+swival --acp-agent "agy acp --dangerously-skip-permissions" --acp-log /tmp/swival-acp-client.log
 ```
 
 ## ACP Server (`--acp`)

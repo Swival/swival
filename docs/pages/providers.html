@@ -111,6 +111,7 @@
 <li><a href="#generic-openai-compatible">Generic (OpenAI-compatible)</a> — any OpenAI-compatible server</li>
 <li><a href="#apple-foundation-models">Apple Foundation Models</a> — experimental, local Apple Foundation Models server</li>
 <li><a href="#google-gemini-api">Google Gemini API</a> — Google's models via API key</li>
+<li><a href="#google-ai-subscription">Google AI Subscription</a> - Google AI Pro/Ultra via Antigravity ACP</li>
 <li><a href="#gemini-enterprise-agent-platform">Gemini Enterprise Agent Platform</a> — Gemini through Google Cloud (formerly Vertex AI)</li>
 <li><a href="#chatgpt-pluspro">ChatGPT Plus/Pro</a> — OpenAI models via your existing subscription</li>
 <li><a href="#aws-bedrock">AWS Bedrock</a> — models hosted on AWS</li>
@@ -326,6 +327,28 @@ swival --provider google \
 </code></pre>
 <p>When <code>--max-context-tokens</code> is not set, Swival auto-detects the context window from the model's known limits. If detection fails, context length is unknown and compaction may not trigger at the right time — set <code>--max-context-tokens</code> explicitly if you hit issues.</p>
 <p><code>--base-url</code> overrides the default endpoint if you need a custom one.</p>
+<h2 id="google-ai-subscription">Google AI Subscription</h2>
+<p>Google AI Pro and Ultra subscriptions don't provide a direct API key for the <code>google</code> provider.</p>
+<p>Use them through Google's Antigravity CLI (<code>agy</code>) in Swival's <a href="acp.html#acp-client-acp-agent">ACP client mode</a>.</p>
+<p>Install <code>agy</code>, sign in once with <code>agy acp --login</code> (or <code>agy</code>), and add a profile to <code>~/.config/swival/config.toml</code>:</p>
+<pre><code class="language-toml">[profiles.neon]
+acp_agent = &quot;agy acp --dangerously-skip-permissions&quot;
+model = &quot;gemini-4-neon&quot;
+reasoning_effort = &quot;high&quot;
+acp_mode = &quot;default&quot;
+</code></pre>
+<p>Start it with <code>--profile</code>, or run <code>agy acp</code> directly:</p>
+<pre><code class="language-sh">swival --profile neon
+swival --acp-agent &quot;agy acp --dangerously-skip-permissions&quot;
+</code></pre>
+<p>Drop <code>--dangerously-skip-permissions</code> if you want to approve tool calls interactively.</p>
+<p>Use <code>/model</code>, <code>/mode</code>, and <code>/effort</code> in the REPL to change settings mid-session.</p>
+<p>Pass <code>--model</code>, <code>--reasoning-effort</code>, or <code>--acp-mode</code> on the command line to override the profile for one run.</p>
+<p>Swival acts as the terminal UI while <code>agy acp</code> runs the agent loop, tools, permissions, and sign-in.</p>
+<p>Swival forwards your global <code>~/.config/swival/AGENTS.md</code> and <code>~/.agents/AGENTS.md</code>, while <code>agy</code> reads project <code>AGENTS.md</code> files itself.</p>
+<p><code>active_profile</code> can't point to an ACP profile, and Swival's sandbox and provider flags (<code>--files</code>, <code>--commands</code>, <code>--yolo</code>, <code>--sandbox</code>, <code>--provider</code>, and similar) are rejected.</p>
+<p>See <a href="acp.html#acp-client-acp-agent">ACP</a> for all supported profile keys and commands.</p>
+<p>To use Swival's own agent loop instead, claim your plan's monthly Google Cloud credits in <a href="https://aistudio.google.com/">Google AI Studio</a> and use <a href="#google-gemini-api"><code>google</code></a> or <a href="#gemini-enterprise-agent-platform"><code>geap</code></a>.</p>
 <h2 id="gemini-enterprise-agent-platform">Gemini Enterprise Agent Platform</h2>
 <p>The <code>geap</code> provider connects to Google's Gemini models through Vertex AI / Gemini Enterprise Agent Platform. Unlike the <code>google</code> provider which uses a public API key, <code>geap</code> uses Google Cloud project credentials and is designed for enterprise setups.</p>
 <p><code>--provider vertexai</code> is accepted as an alias for <code>--provider geap</code>.</p>

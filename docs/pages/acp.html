@@ -108,13 +108,14 @@
 </ul>
 <h2 id="acp-client-acp-agent">ACP Client (<code>--acp-agent</code>)</h2>
 <p>Pass <code>--acp-agent CMD</code> to launch an unmodified ACP agent in a persistent interactive session, stream its responses and tool activity into Swival's REPL, and answer tool permission prompts directly in your terminal:</p>
-<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot;
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp --dangerously-skip-permissions&quot;
 </code></pre>
+<p>Drop <code>--dangerously-skip-permissions</code> if you want to approve tool calls interactively.</p>
 <p>Such usage is explicitly allowed by Google, see the <a href="https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2">Google AI Developers Forum thread on official Antigravity ACP clients</a>.</p>
 <p>You can also send a single initial prompt from an interactive terminal and redirect standard output to a file or pipe:</p>
 <p>Swival requires an interactive terminal on standard input and standard error in ACP client mode so a human is always present to review permission prompts.</p>
 <p>Pass <code>--model</code>, <code>--reasoning-effort</code>, or <code>--acp-mode</code> to choose the agent's initial model, thinking level, or mode when supported by the agent:</p>
-<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot; --model gemini-4-neon --reasoning-effort high --acp-mode default
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp --dangerously-skip-permissions&quot; --model gemini-4-neon --reasoning-effort high --acp-mode default
 </code></pre>
 <p>If an explicit model, mode, or thinking level is rejected by the agent, Swival exits with an error instead of falling back to a default.</p>
 <p>When the agent supports appended instructions (such as <code>agy acp</code>), Swival forwards <code>~/.config/swival/AGENTS.md</code> and <code>~/.agents/AGENTS.md</code> automatically.
@@ -125,7 +126,7 @@ Agents like <code>agy acp</code> read project <code>AGENTS.md</code> files thems
 <h3 id="saving-an-acp-profile">Saving an ACP profile</h3>
 <p>Store an ACP agent as a named profile in <code>~/.config/swival/config.toml</code> or <code>swival.toml</code>:</p>
 <pre><code class="language-toml">[profiles.agy]
-acp_agent = &quot;agy acp&quot;
+acp_agent = &quot;agy acp --dangerously-skip-permissions&quot;
 model = &quot;gemini-4-neon&quot;
 reasoning_effort = &quot;high&quot;
 acp_mode = &quot;default&quot;
@@ -152,7 +153,7 @@ Once the agent advertises its commands, unrecognized slash commands are rejected
 </ul>
 <p>Press <code>Ctrl-C</code> during a turn (or at a permission prompt) to cancel the current turn without closing the session. At a permission prompt, pressing <code>Enter</code> or <code>n</code> declines that single tool request while letting the turn continue.</p>
 <p>To capture the protocol traffic and diagnostics for debugging, add <code>--acp-log</code>:</p>
-<pre><code class="language-sh">swival --acp-agent &quot;agy acp&quot; --acp-log /tmp/swival-acp-client.log
+<pre><code class="language-sh">swival --acp-agent &quot;agy acp --dangerously-skip-permissions&quot; --acp-log /tmp/swival-acp-client.log
 </code></pre>
 <h2 id="acp-server-acp">ACP Server (<code>--acp</code>)</h2>
 <p>The editor is the client; swival is the agent. Pass <code>--acp</code> and swival reads newline-delimited JSON-RPC 2.0 requests on stdin and writes responses and notifications on stdout. Nothing else gets written to stdout, ever, so the JSON-RPC framing stays intact.</p>

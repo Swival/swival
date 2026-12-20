@@ -212,18 +212,20 @@ If you have a Google AI Pro or Google AI Ultra subscription, there are two ways 
 To use Antigravity directly from Swival, install the Antigravity CLI (`agy`), sign in once with `agy acp --login` (or `agy`), and connect Swival as an interactive ACP client:
 
 ```sh
-swival --acp-agent "agy acp"
+swival --acp-agent "agy acp --dangerously-skip-permissions"
 ```
 
 You can also save it as a profile in `~/.config/swival/config.toml`:
 
 ```toml
 [profiles.agy]
-acp_agent = "agy acp"
+acp_agent = "agy acp --dangerously-skip-permissions"
 model = "gemini-4-neon"
 reasoning_effort = "high"
 acp_mode = "default"
 ```
+
+Drop `--dangerously-skip-permissions` if you want to approve tool calls interactively.
 
 Then start it with `swival --profile agy`. Inside the REPL, use `/model`, `/mode`, and `/effort` to switch settings mid-session. Swival acts as an interactive terminal client while the unmodified `agy acp` binary owns the agent loop, tools, and Google sign-in. See the [Google AI Developers Forum thread on official Antigravity ACP clients](https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027/2) for Terms of Service discussion. The external agent's own permission model applies here (Swival's `--files`, `--commands`, `--yolo`, and `--sandbox` flags are rejected). See [ACP](acp.md) for details.
 
