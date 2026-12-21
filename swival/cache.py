@@ -1,6 +1,6 @@
 """Local LLM response cache for offline demos.
 
-Caches LLM request/response pairs in a SQLite database so that identical
+Caches LLM responses in a SQLite database so that identical
 requests return cached responses without contacting the LLM.
 """
 
@@ -39,7 +39,6 @@ class LLMCache:
             """
             CREATE TABLE IF NOT EXISTS cache (
                 key      TEXT PRIMARY KEY,
-                request  TEXT NOT NULL,
                 response TEXT NOT NULL,
                 model    TEXT NOT NULL,
                 created  TEXT NOT NULL
@@ -50,6 +49,12 @@ class LLMCache:
             );
             """
         )
+        columns = self._conn.execute("PRAGMA table_info(cache)").fetchall()
+        if any(column[1] == "request" for column in columns):
+            # Older versions stored the whole request, API key included.
+            self._conn.execute("ALTER TABLE cache DROP COLUMN request")
+            self._conn.execute("VACUUM")
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def close(self) -> None:
         """Close the database connection (idempotent)."""
@@ -88,16 +93,15 @@ class LLMCache:
         """
         assert self._conn is not None, "cache not open"
         key = self._cache_key(completion_kwargs)
-        request_json = json.dumps(completion_kwargs, sort_keys=True, default=str)
         response_json = json.dumps(
             {"message": message_dict, "finish_reason": finish_reason}
         )
         model = completion_kwargs.get("model", "unknown")
         now = datetime.now(timezone.utc).isoformat()
         self._conn.execute(
-            "INSERT OR REPLACE INTO cache (key, request, response, model, created) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (key, request_json, response_json, model, now),
+            "INSERT OR REPLACE INTO cache (key, response, model, created) "
+            "VALUES (?, ?, ?, ?)",
+            (key, response_json, model, now),
         )
         self._conn.commit()
 

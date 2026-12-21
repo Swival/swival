@@ -1,6 +1,7 @@
 """Tests for swival.cache — LLM response caching."""
 
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -175,6 +176,33 @@ class TestCacheHitMiss:
         msg_dict, finish = hit
         assert finish == "stop"
         assert msg_dict["content"] == "Hello! How can I help?"
+        cache.close()
+
+    def test_api_keys_are_not_kept(self, tmp_path):
+        db = tmp_path / "cache.db"
+        kwargs = _sample_kwargs(api_key="secret-key")
+        answer = json.dumps(
+            {"message": _sample_message_dict(), "finish_reason": "stop"}
+        )
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE cache (key TEXT PRIMARY KEY, request TEXT NOT NULL, "
+            "response TEXT NOT NULL, model TEXT NOT NULL, created TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO cache VALUES (?, ?, ?, 'm', 'now')",
+            (LLMCache._cache_key(kwargs), json.dumps(kwargs), answer),
+        )
+        conn.commit()
+        conn.close()
+        assert b"secret-key" in db.read_bytes()
+
+        cache = LLMCache(db)
+        cache.open()
+        assert cache.get(kwargs) is not None
+        cache.put({**kwargs, "seed": 7}, _sample_message_dict(), "stop")
+        for path in tmp_path.iterdir():
+            assert b"secret-key" not in path.read_bytes()
         cache.close()
 
     def test_tool_calls_round_trip(self, tmp_path):

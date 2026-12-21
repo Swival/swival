@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import logging
 import os
 import sys
 import types
@@ -166,6 +167,42 @@ class TestCallLlmRouting:
             mock_comp.assert_called_once()
             kwargs = mock_comp.call_args
             assert kwargs[1]["api_base"] == "https://xyz.endpoints.huggingface.cloud"
+
+    def test_ignored_reasoning_effort_is_reported_once(self, anthropic_wire, caplog):
+        replies, sent = anthropic_wire
+        reply = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                }
+            ]
+        }
+        replies.extend([(200, reply)] * 3)
+        for effort in ("medium", "medium", "high"):
+            call_llm(
+                "https://xyz.endpoints.huggingface.cloud",
+                "acme/warned-once",
+                [{"role": "user", "content": "hi"}],
+                100,
+                None,
+                None,
+                None,
+                None,
+                False,
+                provider="huggingface",
+                api_key="hf_test",
+                reasoning_effort=effort,
+            )
+        assert len(sent) == 3
+        warnings = [m for m in caplog.messages if "acme/warned-once" in m]
+        assert len(warnings) == 2
+        assert "'medium'" in warnings[0] and "'high'" in warnings[1]
+
+    def test_other_litellm_warnings_can_repeat(self, caplog):
+        for _ in range(2):
+            logging.getLogger("LiteLLM").warning("retrying")
+        assert caplog.messages == ["retrying", "retrying"]
 
     def test_huggingface_non_chat_model_falls_back_to_text_generation(self):
         import litellm

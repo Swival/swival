@@ -98,11 +98,23 @@ _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Wrappers that run whatever follows them, and their options that consume
 # the next token.
 _TRANSPARENT_WRAPPERS: dict[str, frozenset[str]] = {
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset(),
     "command": frozenset(),
     "builtin": frozenset(),
     "exec": frozenset({"-a"}),
 }
+
+# The env options we can safely read past.
+# The group matches when the value is in the next token.
+_ENV_OPTION_RE = re.compile(
+    r"-[0iv]*|--|--ignore-environment"
+    r"|-[0iv]*[uC].+|--(?:unset|chdir)=.*"
+    r"|(-[0iv]*[uC]|--unset|--chdir)",
+    re.DOTALL,
+)
+
+# Other env options, such as -S, can hide which command really runs.
+_ENV_OPAQUE_BUCKET = "env <options>"
 
 # Shell builtins that evaluate their arguments as shell code.
 _SHELL_EVAL_BUILTINS = frozenset({"eval", "source", "."})
@@ -114,17 +126,26 @@ def _strip_transparent_prefix(argv: list[str]) -> list[str]:
     nothing would be left.
     """
     i = 0
-    n = len(argv)
-    while i < n:
+    while i < len(argv):
         if _ENV_ASSIGNMENT_RE.match(argv[i]):
             i += 1
             continue
-        value_opts = _TRANSPARENT_WRAPPERS.get(os.path.basename(argv[i]))
+        wrapper = os.path.basename(argv[i])
+        value_opts = _TRANSPARENT_WRAPPERS.get(wrapper)
         if value_opts is None:
             break
         i += 1
-        while i < n:
+        while i < len(argv):
             tok = argv[i]
+            if wrapper == "env" and tok.startswith("-"):
+                option = _ENV_OPTION_RE.fullmatch(tok)
+                if option is None:
+                    return [_ENV_OPAQUE_BUCKET]
+                i += 2 if option[1] else 1
+                continue
+            if wrapper == "env" and "=" in tok:
+                i += 1
+                continue
             if tok == "--":
                 i += 1
                 break
@@ -135,9 +156,7 @@ def _strip_transparent_prefix(argv: list[str]) -> list[str]:
                 i += 1
                 continue
             break
-    if 0 < i < n:
-        return argv[i:]
-    return argv
+    return argv[i:] or argv
 
 
 HIGH_RISK_BUCKETS = {
@@ -154,6 +173,7 @@ HIGH_RISK_BUCKETS = {
     "uv pip install",
     "uv run -c",
     "<shell>",
+    _ENV_OPAQUE_BUCKET,
     "bash -c",
     "sh -c",
     "python3 -c",

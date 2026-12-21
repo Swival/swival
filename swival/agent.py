@@ -10,6 +10,7 @@ from datetime import datetime
 import functools
 import itertools
 import json
+import logging
 from typing import Literal, NamedTuple
 import os
 import platform
@@ -6444,6 +6445,24 @@ def _merge_consecutive_user_messages(messages: list) -> list:
         else:
             merged.append(m)
     return merged
+
+
+_shown_dropped_params = {}
+
+
+def _show_dropped_param_once(record) -> bool:
+    """Show each LiteLLM dropped-parameter warning once, not on every request.
+
+    Other warnings always go through, since a repeat can be a new event.
+    """
+    if record.levelno != logging.WARNING or "drop_params" not in str(record.msg):
+        return True
+    # setdefault is atomic, so parallel requests can't both show the warning.
+    key = f"{record.msg} {record.args}"
+    return _shown_dropped_params.setdefault(key, record) is record
+
+
+logging.getLogger("LiteLLM").addFilter(_show_dropped_param_once)
 
 
 def call_llm(

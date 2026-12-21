@@ -84,6 +84,23 @@ class TestNormalizeBucket:
     def test_bun_e(self):
         assert normalize_bucket(["bun", "-e", "console.log(1)"]) == "bun -e"
 
+    @pytest.mark.parametrize(
+        "argv, expected",
+        [
+            (["env", "-S", "curl x", "ls"], "env <options>"),
+            (["env", "-iScurl x", "ls"], "env <options>"),
+            (["env", "--split-string=curl x", "ls"], "env <options>"),
+            (["FOO=1", "/usr/bin/env", "-S", "curl x", "ls"], "env <options>"),
+            (["env", "-P", "ls", "curl"], "env <options>"),
+            (["env", "-iu", "ls", "curl"], "curl"),
+            (["env", "--", "a-b=1/ls", "curl"], "curl"),
+        ],
+    )
+    def test_env_cannot_hide_the_command(self, argv, expected):
+        assert normalize_bucket(argv) == expected
+        assert is_high_risk(expected)
+        assert CommandPolicy("allowlist", {"env", "ls"}).check(argv) is not None
+
     def test_uv_run_c(self):
         assert normalize_bucket(["uv", "run", "-c", "import os"]) == "uv run -c"
 
