@@ -2,11 +2,18 @@
 
 All notable user-facing changes to Swival.
 
-## Unreleased
+## 2.0.0
 
+- `/audit` no longer turns a model's refusal into "no findings".
+  When the model refuses to review a file, the file is retried, then reported as failed with the beginning of the model's reply.
+  Use `/audit --resume` to try again, for example with another model.
+  A refusal while double-checking a finding no longer counts as a vote against it either.
 - When the server can't process an image the model just opened, Swival now drops the image, tells the model, and keeps going.
   Before, it retried the same request a few times and then gave up.
   This happened with mlx-serve, which answers "media encoding failed" when it runs out of GPU memory.
+- Warnings about parameters a provider doesn't support, such as the reasoning effort with Hugging Face, are now shown once instead of on every request.
+- Fixed two file editing bugs: a search for blank text could insert content into an empty file, and replacing the second of two identical lines could fail in files with Windows line endings.
+- The providers page now explains how to use a Google AI Pro or Ultra subscription with Swival.
 
 ## 1.9.9
 
