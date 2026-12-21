@@ -22,19 +22,19 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "litellm==1.113.1",
+    "litellm==1.114.2",
     "tiktoken>=0.14.0",
-    "html-to-markdown>=4.0.1,<5",
+    "html-to-markdown>=4.1.0,<5",
     "rich>=15.0.0",
     "prompt-toolkit>=3.0.53",
-    "mcp>=2.3.0,<3",
+    "mcp>=2.4.0,<3",
     "rank-bm25>=0.2.2",
     "httpx2>=2.18.1",
-    "starlette>=1.10.0",
-    "uvicorn>=0.56.0",
+    "starlette>=1.11.1",
+    "uvicorn>=0.58.0",
     "fast-cipher>=0.3.0",
-    "boto3>=1.44.22",
-    "google-cloud-aiplatform>=2.12.0,<3",
+    "boto3>=1.45.5",
+    "google-cloud-aiplatform>=2.13.0,<3",
 ]
 
 [project.optional-dependencies]
@@ -90,7 +90,7 @@ markers = [
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
-    "ruff>=0.17.6,<0.18",
+    "ruff>=0.17.8,<0.18",
 ]
 website = [
     "markdown>=3.11.4",
