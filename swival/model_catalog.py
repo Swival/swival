@@ -207,8 +207,11 @@ def find_entry(entries, model_id: str) -> ModelEntry | None:
     return next((e for e in entries if e.id.lower() == wanted), None)
 
 
-def _context_for(entries: list[ModelEntry], model_id: str) -> int | None:
+def _context_for(provider: str, entries: list[ModelEntry], model_id: str) -> int | None:
     entry = find_entry(entries, model_id)
+    if entry is None and provider == "openrouter":
+        # Suffixes like ":nitro" work in requests, but only the plain model is listed.
+        entry = find_entry(entries, model_id.partition(":")[0])
     return entry.context_length if entry is not None else None
 
 
@@ -220,7 +223,7 @@ def cached_context_length(
     Never touches the network: returns None when nothing is cached for
     (provider, base_url) or the cached listing does not carry the model.
     """
-    return _context_for(cached_entries(provider, base_url) or [], model_id)
+    return _context_for(provider, cached_entries(provider, base_url) or [], model_id)
 
 
 def catalog_context_length(
@@ -240,7 +243,7 @@ def catalog_context_length(
         catalog = list_models(provider, base_url, api_key, timeout=timeout)
     except CatalogUnavailable:
         return None
-    return _context_for(catalog.entries, model_id)
+    return _context_for(provider, catalog.entries, model_id)
 
 
 def search_hf_models(

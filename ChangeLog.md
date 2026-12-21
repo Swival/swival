@@ -2,6 +2,16 @@
 
 All notable user-facing changes to Swival.
 
+## Unreleased
+
+- Long tasks with recent Claude models no longer stop with "Invalid `signature` in `thinking` block".
+
+  Claude refuses its old thinking once the history has been compacted, so Swival now drops it and keeps going.
+
+- New Claude models, such as `claude-opus-5-6`, now get their real context window with the Anthropic and OpenRouter providers.
+
+  Swival assumed 200K tokens instead of 1M, so it compacted the history much too early.
+
 ## 2.0.0
 
 - `/audit` no longer turns a model's refusal into "no findings".

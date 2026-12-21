@@ -534,6 +534,11 @@ _ORPHANED_TOOL_CALL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Claude refuses its old thinking once the conversation before it has changed.
+_STALE_THINKING_RE = re.compile(
+    r"Invalid `signature` in `thinking` block|bound to a different conversation"
+)
+
 
 _TOOLS_NOT_SUPPORTED_RE = re.compile(
     r"function calling not support"
@@ -7005,9 +7010,9 @@ def call_llm(
         msg, finish_reason, cache_stats = _finalize_response(response)
         return msg, finish_reason, [], first_retries + retries2, cache_stats
 
-    try:
+    def _send():
         with _identity_context():
-            response, retries = _completion_with_retry(
+            return _completion_with_retry(
                 completion_kwargs,
                 max_retries=max_retries,
                 verbose=verbose,
@@ -7019,6 +7024,23 @@ def call_llm(
                 on_attempt=on_attempt,
                 retry_prompt_rejections=retry_prompt_rejections,
             )
+
+    try:
+        try:
+            response, retries = _send()
+        except litellm.BadRequestError as e:
+            if not _STALE_THINKING_RE.search(str(e)):
+                raise
+            # Clean the caller's history too, or the next calls would fail the same way.
+            for m in (*messages, *unfiltered):
+                _delete_msg_key(m, "thinking_blocks")
+            if verbose:
+                fmt.warning(
+                    "the conversation history changed, so Claude can't reuse its "
+                    "earlier thinking; retrying without it"
+                )
+            response, retries = _send()
+            retries += 1 + _retries_from_exc(e)
     except ContextOverflowError:
         raise  # already has _provider_retries from _completion_with_retry
     except litellm.BadRequestError as e:
@@ -9088,6 +9110,9 @@ def _litellm_context_length(model_str: str) -> int | None:
 
         _ensure_chatgpt_responses_model_registered(litellm, model_str)
         info = litellm.get_model_info(model_str)
+        # For Claude models it doesn't know yet, LiteLLM just guesses.
+        if info.get("key") not in litellm.model_cost:
+            return None
         return info.get("max_input_tokens")
     except Exception:
         return None

@@ -1411,20 +1411,20 @@ class TestCatalogContextFallback:
         "model, expected",
         [
             ("qwen/new-model", 262144),
+            ("qwen/new-model:nitro", 262144),
+            ("anthropic/claude-opus-99", 500000),  # litellm guesses 200000
             ("openrouter/cypher-alpha:free", 32768),  # OpenRouter's own namespace
             ("openrouter/openrouter/cypher-alpha:free", 32768),  # litellm form
         ],
     )
     def test_catalog_matches_every_id_spelling(self, monkeypatch, model, expected):
-        from swival import agent
-
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk_or_test")
-        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
         _patch_urlopen_json(
             monkeypatch,
             {
                 "data": [
                     {"id": "qwen/new-model", "context_length": 262144},
+                    {"id": "anthropic/claude-opus-99", "context_length": 500000},
                     {"id": "openrouter/cypher-alpha:free", "context_length": 32768},
                 ]
             },
@@ -5614,6 +5614,16 @@ class TestAnthropicThinkingBlocks:
         assert "thinking_blocks" not in messages[2]
         assert messages[6]["thinking_blocks"][0]["signature"] == "S"
         assert not agent._has_reasoning_payload(messages)
+
+    def test_thinking_rejected_after_a_history_change_is_dropped(self, anthropic_wire):
+        replies, sent = anthropic_wire
+        error = "messages.1.content.0: Invalid `signature` in `thinking` block."
+        replies.append((400, {"error": {"message": error}}))
+        history = self._history()
+        history[6]["_swival_note"] = True  # so a copy is sent
+        for _ in range(2):
+            _call_anthropic(history)
+        assert [str(r["body"]).count("signature") for r in sent] == [2, 0, 0]
 
     def test_estimate_counts_thinking_once(self):
         with_blocks = self._history()
