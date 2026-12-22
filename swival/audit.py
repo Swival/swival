@@ -515,7 +515,12 @@ class AuditRunState:
                 )
                 if set(persisted) != want:
                     continue
-            if blob.get("phase") == "done" and not include_done:
+            phase = blob.get("phase")
+            if include_done:
+                # The other runs still have findings to check.
+                if phase not in ("artifacts", "done"):
+                    continue
+            elif phase == "done":
                 continue
             mtime = sf.stat().st_mtime
             if mtime > best_mtime:
@@ -5899,8 +5904,12 @@ def _run_audit_phases(
             state_dir, commit, focus, include_done=regen
         )
         if state is None:
-            label = "regenerable" if regen else "resumable"
-            return f"error: no {label} audit found for current commit and scope."
+            if regen:
+                return (
+                    "error: no regenerable audit found for current commit and scope. "
+                    "If one was interrupted, finish it with /audit --resume first."
+                )
+            return "error: no resumable audit found for current commit and scope."
         if measure_triage != state.measure_triage:
             return (
                 f"error: --measure-triage mismatch. saved run was "

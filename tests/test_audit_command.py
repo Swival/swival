@@ -8988,3 +8988,40 @@ class TestAuditArguments:
         assert result.startswith("error:")
         assert "quote" in result
         assert captured == {}
+
+
+class TestRegenPicksFinishedRuns:
+    def test_unverified_findings_are_not_abandoned(self, scripted):
+        scripted.commit("a.py", "eval(input())\n")
+        scripted.commit("b.py", "exec(input())\n")
+        scripted.answers["inventory"] = lambda prompt: (
+            _finding_record("bug A", "a.py")
+            if "Primary file: a.py" in prompt
+            else _finding_record("bug B", "b.py")
+        )
+        scripted.verify = lambda tree, prompt: "" if "bug B" in prompt else "REPRODUCED"
+
+        assert "1 findings not verified" in scripted.run()
+        result = scripted.run("--regen")
+
+        assert result.startswith("error: no regenerable audit found")
+        assert "/audit --resume" in result
+        assert scripted.states()[-1].phase == "verification"
+
+        scripted.verify = lambda tree, prompt: "REPRODUCED"
+        assert scripted.run("--resume").startswith("Audit complete. 2 finding(s)")
+
+    def test_newer_interrupted_run_does_not_hide_a_finished_one(self, scripted):
+        scripted.commit("a.py", "eval(input())\n")
+        scripted.answers["inventory"] = _finding_record("bug A", "a.py")
+        assert scripted.run().startswith("Audit complete. 1 finding(s)")
+
+        def interrupt(prompt):
+            raise KeyboardInterrupt
+
+        scripted.answers["triage"] = interrupt
+        with pytest.raises(KeyboardInterrupt):
+            scripted.run()
+        assert [s.phase for s in scripted.states()] == ["done", "triage"]
+
+        assert scripted.run("--regen").startswith("Audit complete. 1 finding(s)")

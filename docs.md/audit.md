@@ -197,6 +197,8 @@ swival> /audit --resume
 
 `--regen` regenerates reports and patches for a completed audit run. It reuses the verified findings from the original run and re-runs only phase 5 (artifact generation). This is useful when you want to improve patch quality without repeating the expensive triage, deep review, and verification phases.
 
+It uses the latest matching run that reached phase 5. If a run was interrupted before that, finish it with `--resume` first.
+
 Use `--finding` with 1-based Phase 5 finding numbers to regenerate only selected artifacts. `--finding` requires `--regen` and is rejected if you pass it on a fresh run.
 
 ```text
