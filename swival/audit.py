@@ -6,6 +6,7 @@ import hashlib
 import json
 import queue
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -542,6 +543,19 @@ def _resolve_scope(base_dir: str, focus: list[str]) -> AuditScope:
         tracked_files=tracked,
         mandatory_files=mandatory,
         focus=focus,
+    )
+
+
+def _subdirectory_error(base_dir: str) -> str | None:
+    """Return an error if ``base_dir`` isn't the root of its repository."""
+    prefix = _git(["rev-parse", "--show-prefix"], base_dir)
+    if not prefix:
+        return None
+    root = _git(["rev-parse", "--show-toplevel"], base_dir)
+    return (
+        f"error: /audit only works from the root of the repository. "
+        f"Start swival in {root}, and use `/audit {shlex.quote(prefix)}` there "
+        f"to audit only this directory."
     )
 
 
@@ -5844,6 +5858,12 @@ def _run_audit_phases(
     force_review = list(force_review or [])
     force_review_sources = dict(force_review_sources or {})
     selected_indexes: set[int] | None = None
+    try:
+        subdirectory_error = _subdirectory_error(base_dir)
+    except RuntimeError as e:
+        return f"error: cannot resolve git state: {e}"
+    if subdirectory_error:
+        return subdirectory_error
     if resume or regen:
         try:
             commit = _git(["rev-parse", "HEAD"], base_dir)

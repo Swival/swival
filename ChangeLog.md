@@ -19,6 +19,8 @@ All notable user-facing changes to Swival.
 - `run_python` is not available with `--commands ask` any more, because it could run code without asking.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.
+- `/audit` fixes:
+  - It must be started from the root of the repository. From a subdirectory, it could review the wrong files.
 - `fetch_url` doesn't change JSON, YAML, source code and other plain text any more, and accepts URLs with accents or spaces.
 - `outline` works with files indented with tabs, such as Go code, and respects the output limit.
 - Compaction doesn't remove an image before the model has seen it, and keeps the most recent checkpoints instead of the oldest ones.

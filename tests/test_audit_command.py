@@ -8752,3 +8752,133 @@ class TestAuditSessionCost:
         assert result == "ok"
         assert captured["session_cost"] is sc
         assert captured["pricing_provider"] == "google"
+
+
+def _finding_record(title: str, path: str, line: int = 1) -> str:
+    return (
+        f"@@ finding @@\ntitle: {title}\nseverity: high\nlocation: {path}:{line}\n"
+        f"attacker: remote client\ntrigger: crafted request {title}\n"
+        f"impact: code execution\nclaim: {title}\n"
+    )
+
+
+class _ScriptedAudit:
+    """Runs /audit on a real repository, with a fake model.
+
+    ``answers`` has the reply for each phase, or a function that gets the prompt.
+    """
+
+    def __init__(self, repo: Path, monkeypatch):
+        self.repo = repo
+        self.prompts: list[tuple[str, str]] = []
+        self.answers: dict = {
+            "profile": "@@ profile @@\nlanguage: python\nsummary: tiny repo\n",
+            "triage": (
+                "@@ triage @@\npriority: ESCALATE_HIGH\nconfidence: high\n"
+                "summary: risky\nneeds_followup: false\n"
+            ),
+            "inventory": "@@ none @@",
+            "expand": (
+                "@@ expansion @@\ntype: code execution\nattacker: remote client\n"
+                "trigger: crafted request\nimpact: code execution\n"
+                "preconditions: none\nproof: input reaches eval\n"
+                "fix_outline: do not eval\n"
+            ),
+            "panel": (
+                "@@ verdict @@\nverdict: real\nthreat_model_relevant: yes\n"
+                "severity: high\nreason: real\n"
+            ),
+            "consolidate": "no ruling",
+            "report": "# report\n",
+        }
+        self.patch = lambda tree, prompt: (tree / "a.py").write_text("pass\n")
+        self.verify = lambda tree, prompt: "REPRODUCED"
+        monkeypatch.setattr("swival.audit._call_audit_llm", self._answer)
+        monkeypatch.setattr("swival.agent.run_agent_loop", self._agent)
+
+    def _answer(self, ctx, messages, *args, trace_task=None, **kwargs):
+        from swival import audit
+
+        system, prompt = messages[0]["content"], messages[-1]["content"]
+        phase = {
+            audit._PHASE1_SYSTEM: "profile",
+            audit._PHASE2_SYSTEM: "triage",
+            audit._PHASE3A_SYSTEM: "inventory",
+            audit._PHASE3B_SYSTEM: "expand",
+            audit._PHASE45_CONSOLIDATE_SYSTEM: "consolidate",
+            audit._RECORD_REPAIR_SYSTEM: "repair",
+        }.get(system)
+        if phase is None:
+            is_panel = system.startswith(audit._PHASE45_REVIEW_SYSTEM[:60])
+            phase = "panel" if is_panel else "report"
+        self.prompts.append((phase, prompt))
+        answer = self.answers.get(phase, "@@ none @@")
+        return answer(prompt) if callable(answer) else answer
+
+    def _agent(self, messages, tools, **kwargs):
+        from swival.audit import _PHASE4_VERIFY_SYSTEM
+
+        tree, prompt = Path(kwargs["base_dir"]), messages[-1]["content"]
+        if messages[0]["content"] == _PHASE4_VERIFY_SYSTEM:
+            return self.verify(tree, prompt), False
+        self.patch(tree, prompt)
+        return "done", False
+
+    def commit(self, rel_path: str, content: str | bytes) -> str:
+        target = self.repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content if isinstance(content, bytes) else content.encode())
+        self.git("add", rel_path)
+        self.git("commit", "-m", "c")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def git(self, *args: str, **kwargs) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, capture_output=True, **kwargs
+        ).stdout.decode(errors="replace")
+
+    def run(self, arg: str = "", base_dir: Path | None = None) -> str:
+        from swival.audit import run_audit_command
+
+        return run_audit_command(arg, _make_ctx(base_dir or self.repo))
+
+    def states(self) -> list[AuditRunState]:
+        state_dir = self.repo / ".swival" / "audit"
+        files = sorted(
+            state_dir.glob("*/state.json"), key=lambda f: f.stat().st_mtime_ns
+        )
+        return [AuditRunState.load(state_dir, f.parent.name) for f in files]
+
+    def prompts_for(self, phase: str) -> list[str]:
+        return [prompt for name, prompt in self.prompts if name == phase]
+
+    def patch_applies(self) -> subprocess.CompletedProcess:
+        (patch,) = (self.repo / "audit-findings").glob("*.patch")
+        return subprocess.run(
+            ["git", "apply", "--check", str(patch)],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+        )
+
+
+@pytest.fixture
+def scripted(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git(repo)
+    return _ScriptedAudit(repo, monkeypatch)
+
+
+class TestAuditedContent:
+    @pytest.mark.parametrize("arg", ["", "--resume", "--regen"])
+    def test_subdirectory_is_refused(self, scripted, arg):
+        scripted.commit("app.py", "ROOT_FILE = 1\n")
+        scripted.commit("pkg/app.py", "eval(input())\n")
+
+        result = scripted.run(arg, base_dir=scripted.repo / "pkg")
+
+        assert result.startswith("error:")
+        assert str(scripted.repo.resolve()) in result
+        assert "/audit pkg/" in result
+        assert scripted.prompts == []

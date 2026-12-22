@@ -284,7 +284,11 @@ Because that is an easy thing to forget, a fresh run checks the working tree rig
 audit reviews committed content at 64bed45a; 3 tracked file(s) differ from HEAD and 2 untracked file(s) are not audited
 ```
 
-The warning is informational; the run continues against HEAD. Commit your changes first if you want them reviewed. Resumed runs skip the check, since their commit is already pinned and the warning fired at the original start.
+The warning is informational; the run continues against HEAD. Commit your changes first if you want them reviewed.
+
+Resumed runs skip the check, since their commit is already pinned and the warning fired at the original start.
+
+`/audit` has to be started from the root of the repository. To audit a single directory, pass it as a focus argument.
 
 Only files with recognized source or configuration extensions are auditable:
 

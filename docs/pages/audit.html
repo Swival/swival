@@ -269,7 +269,9 @@ force_review = [&quot;swival/audit.py&quot;, &quot;swival/edit.py&quot;, &quot;s
 <p>Because that is an easy thing to forget, a fresh run checks the working tree right after resolving scope and warns when it diverges from HEAD, counting tracked in-scope files that differ (modifications, deletions, renames) and untracked auditable files that the focus would otherwise select:</p>
 <pre><code class="language-text">audit reviews committed content at 64bed45a; 3 tracked file(s) differ from HEAD and 2 untracked file(s) are not audited
 </code></pre>
-<p>The warning is informational; the run continues against HEAD. Commit your changes first if you want them reviewed. Resumed runs skip the check, since their commit is already pinned and the warning fired at the original start.</p>
+<p>The warning is informational; the run continues against HEAD. Commit your changes first if you want them reviewed.</p>
+<p>Resumed runs skip the check, since their commit is already pinned and the warning fired at the original start.</p>
+<p><code>/audit</code> has to be started from the root of the repository. To audit a single directory, pass it as a focus argument.</p>
 <p>Only files with recognized source or configuration extensions are auditable:</p>
 <p><strong>Source:</strong> <code>.py</code>, <code>.js</code>, <code>.ts</code>, <code>.tsx</code>, <code>.jsx</code>, <code>.go</code>, <code>.rs</code>, <code>.java</code>, <code>.kt</code>, <code>.rb</code>, <code>.php</code>, <code>.c</code>, <code>.cc</code>, <code>.cpp</code>, <code>.h</code>, <code>.hpp</code>, <code>.cs</code>, <code>.swift</code>, <code>.scala</code>, <code>.sh</code>, <code>.zig</code>, <code>.d</code>, <code>.pl</code>, <code>.pm</code>, <code>.psgi</code></p>
 <p><strong>Configuration:</strong> <code>.json</code>, <code>.toml</code>, <code>.yaml</code>, <code>.yml</code>, <code>.xml</code>, <code>.ini</code>, <code>.conf</code>, <code>.sql</code>, <code>.graphql</code>, <code>.proto</code>, <code>.rego</code>, <code>.tf</code>, <code>.cue</code></p>
