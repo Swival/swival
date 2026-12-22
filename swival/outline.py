@@ -12,6 +12,9 @@ from .tools import _is_hidden, safe_resolve
 
 _MAX_OUTLINE_FILES = 20
 
+_CUT_NOTICE_PREFIX = "[outline truncated: "
+_CUT_NOTICE_BYTES = 200  # enough room for the notice
+
 # read_file, grep and edit_file number lines like str.splitlines(), which also
 # breaks on form feeds and a few other separators. Python's tokenizer only
 # breaks on \r\n, \r and \n, so AST line numbers drift after any of the others.
@@ -143,20 +146,44 @@ def outline(
 
     depth = depth if explicit_depth else 2
 
+    declarations = None
     if resolved.suffix == ".py":
         try:
-            return _outline_python(text, depth)
+            declarations = _outline_python(text, depth)
         except SyntaxError:
             pass
+    if declarations is None:
+        declarations = _outline_heuristic(text, depth)
+    if not declarations:
+        return "no declarations found"
 
-    return _outline_heuristic(text, depth)
+    outline_text = "\n".join(declarations)
+    if len(outline_text.encode("utf-8")) <= tools.MAX_OUTPUT_BYTES:
+        return outline_text
+
+    budget = tools.MAX_OUTPUT_BYTES - _CUT_NOTICE_BYTES
+    kept = 0
+    for declaration in declarations:
+        budget -= len(declaration.encode("utf-8")) + 1
+        if budget < 0:
+            break
+        kept += 1
+
+    next_line = declarations[kept].split(maxsplit=1)[0]
+    shallower = "use depth=1 for a shorter outline, or " if depth > 1 else ""
+    notice = (
+        f"{_CUT_NOTICE_PREFIX}{len(declarations) - kept} of {len(declarations)} "
+        f"declarations left out; {shallower}call read_file with "
+        f"offset={next_line} to see the rest]"
+    )
+    return "\n".join([*declarations[:kept], notice])
 
 
-def _outline_python(source: str, depth: int) -> str:
+def _outline_python(source: str, depth: int) -> list[str]:
     tree = ast.parse(source)
     lines: list[str] = []
     _walk_python(tree.body, depth, 0, lines, _AstLines(source))
-    return "\n".join(lines) if lines else "no declarations found"
+    return lines
 
 
 def _walk_python(
@@ -285,7 +312,7 @@ _C_FUNC_RE = re.compile(
 )
 
 
-def _outline_heuristic(source: str, depth: int) -> str:
+def _outline_heuristic(source: str, depth: int) -> list[str]:
     lines_out: list[str] = []
     for lineno, raw_line in enumerate(source.splitlines(), 1):
         stripped = raw_line.lstrip()
@@ -307,7 +334,7 @@ def _outline_heuristic(source: str, depth: int) -> str:
             if len(display) > 120:
                 display = display[:117] + "..."
             lines_out.append(f"{lineno:<5}{indent}{display}")
-    return "\n".join(lines_out) if lines_out else "no declarations found"
+    return lines_out
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +737,7 @@ def outline_files(
     files_succeeded = 0
     files_with_errors = 0
     skipped_files = 0
+    section_cut = False
     total_bytes = 0
 
     def _try_append(section: str) -> bool:
@@ -768,12 +796,15 @@ def outline_files(
             title, "error" if result.startswith("error:") else "ok", result, i
         ):
             break
+        if result.splitlines()[-1].startswith(_CUT_NOTICE_PREFIX):
+            section_cut = True
 
+    batch_truncated = section_cut or skipped_files > 0
     header = "\n".join(
         [
             f"files_succeeded: {files_succeeded}",
             f"files_with_errors: {files_with_errors}",
-            f"batch_truncated: {'true' if skipped_files > 0 else 'false'}",
+            f"batch_truncated: {'true' if batch_truncated else 'false'}",
         ]
     )
     output = header

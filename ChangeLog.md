@@ -20,6 +20,7 @@ All notable user-facing changes to Swival.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.
 - `fetch_url` doesn't change JSON, YAML, source code and other plain text any more, and accepts URLs with accents or spaces.
+- `outline` works with files indented with tabs, such as Go code, and respects the output limit.
 - Compaction doesn't remove an image before the model has seen it, and keeps the most recent checkpoints instead of the oldest ones.
   `/clear` also forgets the checkpoints of the previous conversation.
 - `trace_dir` works in config files, and `--no-subagents` and `--system-prompt` win over the config.

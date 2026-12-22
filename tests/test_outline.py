@@ -1,5 +1,8 @@
 """Tests for swival.outline — structural code outline tool."""
 
+import pytest
+
+from swival import tools
 from swival.outline import SymbolSpan, outline, outline_files, symbol_spans
 from swival.tools import OUTLINE_TOOL
 
@@ -1132,3 +1135,86 @@ def test_bom_does_not_change_the_outline(tmp_path):
         plain = outline(name, str(tmp_path))
         (tmp_path / name).write_text(source, encoding="utf-8-sig")
         assert outline(name, str(tmp_path)) == plain
+
+
+def _shown_lines(result):
+    *declarations, notice = result.splitlines()
+    return [int(d.split()[0]) for d in declarations if d[0].isdigit()], notice
+
+
+class TestOutputCap:
+    CAP = 2048
+    COUNT = 200
+
+    @pytest.fixture(autouse=True)
+    def small_cap(self, monkeypatch):
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", self.CAP)
+
+    def _big(self, tmp_path, name="big.py"):
+        opener = "def function_number_{}(first, second):\n    pass\n"
+        if name.endswith(".go"):
+            opener = "func function_number_{}(first, second int) {{\n}}\n"
+        (tmp_path / name).write_text(
+            "".join(opener.format(i) for i in range(self.COUNT))
+        )
+        return name
+
+    @pytest.mark.parametrize("name", ["big.py", "big.go"])
+    def test_single_file(self, tmp_path, name):
+        result = outline(self._big(tmp_path, name), str(tmp_path))
+        assert len(result.encode()) <= self.CAP
+        shown, notice = _shown_lines(result)
+        assert shown == [1 + 2 * i for i in range(len(shown))]
+        assert len(shown) > 20
+        left_out = self.COUNT - len(shown)
+        assert f"{left_out} of {self.COUNT} declarations" in notice
+        assert f"offset={shown[-1] + 2}" in notice
+        assert "depth=1" in notice
+
+    def test_no_depth_hint_when_already_at_the_top_level(self, tmp_path):
+        result = outline(self._big(tmp_path), str(tmp_path), depth=1)
+        assert "declarations" in result.splitlines()[-1]
+        assert "depth=" not in result
+
+    def test_decorators_stay_with_their_function(self, tmp_path):
+        (tmp_path / "deco.py").write_text(
+            "@first\n@second\ndef f():\n    pass\n" * self.COUNT
+        )
+        result = outline("deco.py", str(tmp_path))
+        *shown, notice = result.splitlines()
+        assert shown[-1].endswith("def f()")
+        kept = len(shown) // 3
+        assert f"{self.COUNT - kept} of {self.COUNT} declarations" in notice
+
+    def test_outline_that_fits_exactly_is_not_cut(self, tmp_path, monkeypatch):
+        name = self._big(tmp_path)
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", 1024 * 1024)
+        full = outline(name, str(tmp_path))
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", len(full.encode()))
+        assert outline(name, str(tmp_path)) == full
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", len(full.encode()) - 1)
+        assert "declarations" in outline(name, str(tmp_path))
+
+    def test_first_section_of_a_batch(self, tmp_path):
+        result = outline_files([{"file_path": self._big(tmp_path)}], str(tmp_path))
+        header, section = result.split("\n\n", 1)
+        assert "batch_truncated: true" in header
+        assert len(section.encode()) <= self.CAP
+        shown, notice = _shown_lines(section)
+        assert f"{self.COUNT - len(shown)} of {self.COUNT} declarations" in notice
+        assert "file(s) skipped" not in result
+
+    def test_cut_section_and_skipped_file(self, tmp_path):
+        big = self._big(tmp_path)
+        result = outline_files([{"file_path": big}, {"file_path": big}], str(tmp_path))
+        assert "files_succeeded: 1" in result
+        assert "batch_truncated: true" in result
+        assert result.count(" declarations ") == 1
+        assert result.endswith("[batch_truncated: 1 file(s) skipped due to size limit]")
+
+    def test_directory_survey(self, tmp_path):
+        self._big(tmp_path)
+        result = outline(".", str(tmp_path))
+        assert "batch_truncated: true" in result
+        _, section = result.split("\n\n=== FILE:")
+        assert len(section.encode()) <= self.CAP
