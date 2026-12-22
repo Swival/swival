@@ -408,6 +408,15 @@ class TestCompactToolResult:
         assert "first 200 chars" in result
         assert "last 200 chars" in result
 
+    @pytest.mark.parametrize("output_size", [1001, 1200, 50_000])
+    def test_long_command_does_not_outgrow_the_result(self, output_size):
+        script = "python3 - <<'PY'\n" + "print('line')\n" * 1000 + "PY"
+        content = "x" * output_size
+        result = compact_tool_result("run_shell_command", {"command": script}, content)
+        assert len(result) < len(content)
+        assert "python3 - <<'PY'" in result
+        assert compact_tool_result("run_shell_command", {}, result) == result
+
     def test_run_shell_command_array_fallback(self):
         content = "x" * 2000
         result = compact_tool_result(

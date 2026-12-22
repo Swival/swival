@@ -2283,6 +2283,9 @@ def compact_tool_result(name: str, args: dict | None, content: str) -> str:
         cmd = args.get("command", "?")
         if isinstance(cmd, list):
             cmd = " ".join(cmd)
+        # A long script would make the summary bigger than the output it replaces.
+        if len(cmd) > 200:
+            cmd = cmd[:200] + "..."
         head = content[:200]
         tail = content[-200:]
         return (
