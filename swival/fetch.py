@@ -368,40 +368,43 @@ def _fetch(
 
     raw_bytes = len(data)
 
-    if format == "html":
+    is_markup = mime.endswith("+xml") or mime in (
+        "",
+        "text/html",
+        "text/xml",
+        "application/xml",
+    )
+    if format == "html" or not is_markup:
         output = body
     elif format == "text":
         output = _html_to_text(body)
     else:
-        if mime == "text/markdown":
-            output = body
-        else:
-            try:
-                from html_to_markdown import convert
+        try:
+            from html_to_markdown import convert
 
-                result = convert(body)
-                output = result.content
-            except Exception as e:
-                return FetchResult(
-                    body=f"error: failed to convert HTML to markdown: {e}",
-                    final_url=final_url,
-                    status=status,
-                    content_type=content_type or None,
-                    raw_bytes=raw_bytes,
-                    saved_path=None,
-                )
-            if not isinstance(output, str):
-                return FetchResult(
-                    body=f"error: html-to-markdown returned {type(output).__name__}, expected str",
-                    final_url=final_url,
-                    status=status,
-                    content_type=content_type or None,
-                    raw_bytes=raw_bytes,
-                    saved_path=None,
-                )
-            output = re.sub(
-                r"!\[([^\]]*)\]\(data:[^)]+\)", r"![image: \1](data: omitted)", output
+            result = convert(body)
+            output = result.content
+        except Exception as e:
+            return FetchResult(
+                body=f"error: failed to convert HTML to markdown: {e}",
+                final_url=final_url,
+                status=status,
+                content_type=content_type or None,
+                raw_bytes=raw_bytes,
+                saved_path=None,
             )
+        if not isinstance(output, str):
+            return FetchResult(
+                body=f"error: html-to-markdown returned {type(output).__name__}, expected str",
+                final_url=final_url,
+                status=status,
+                content_type=content_type or None,
+                raw_bytes=raw_bytes,
+                saved_path=None,
+            )
+        output = re.sub(
+            r"!\[([^\]]*)\]\(data:[^)]+\)", r"![image: \1](data: omitted)", output
+        )
 
     encoded = output.encode("utf-8")
     saved_path: str | None = None

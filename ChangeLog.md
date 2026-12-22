@@ -19,6 +19,7 @@ All notable user-facing changes to Swival.
 - `run_python` is not available with `--commands ask` any more, because it could run code without asking.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.
+- `fetch_url` doesn't change JSON, YAML, source code and other plain text any more, and accepts URLs with accents or spaces.
 - Compaction doesn't remove an image before the model has seen it, and keeps the most recent checkpoints instead of the oldest ones.
   `/clear` also forgets the checkpoints of the previous conversation.
 - `trace_dir` works in config files, and `--no-subagents` and `--system-prompt` win over the config.

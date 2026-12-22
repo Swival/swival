@@ -922,6 +922,16 @@ class TestDispatchWiring:
         assert "fetch_url" in names
 
 
+_PLAIN_BODY = (
+    "# Configuration\n"
+    "def __init__(self, *args, **kwargs):\n"
+    "    if a < b and c > d:\n"
+    "        return List[<T>]\n"
+    "\n\n\n"
+    '{"html": "<b>x</b>", "re": "&amp; &lt;"}\n'
+)
+
+
 @pytest.fixture
 def fetched(monkeypatch):
     """Serve one canned response and record the URLs requested."""
@@ -939,6 +949,38 @@ def fetched(monkeypatch):
         lambda *a: [(2, 1, 0, "", ("93.184.216.34", 0))],
     )
     return state
+
+
+class TestNonHtmlText:
+    @pytest.mark.parametrize("format", ["markdown", "text", "html"])
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "Text/Plain; charset=utf-8",
+            "application/json",
+            "application/javascript",
+            "text/markdown",
+        ],
+    )
+    def test_body_is_unchanged(self, fetched, content_type, format):
+        fetched.response = _make_response(_PLAIN_BODY.encode(), content_type)
+        assert fetch_url("http://example.com/x", format=format) == _PLAIN_BODY
+
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "",
+            "TEXT/HTML; charset=utf-8",
+            "text/xml",
+            "application/xml",
+            "application/rss+xml",
+        ],
+    )
+    def test_markup_is_still_converted(self, fetched, content_type):
+        for format in ("markdown", "text"):
+            fetched.response = _make_response(b"<p>a &amp; b</p>", content_type)
+            result = fetch_url("http://example.com/x", format=format)
+            assert result.strip() == "a & b"
 
 
 class TestUrlQuoting:
