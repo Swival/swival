@@ -3942,12 +3942,15 @@ def _phase5_report(
         {"role": "system", "content": system},
         {"role": "user", "content": suffix},
     ]
-    return _call_audit_llm(
+    report = _call_audit_llm(
         ctx,
         messages,
         trace_task=f"audit: phase 5 report {vf.finding.title}",
         metrics=state.metrics,
     )
+    if not report.strip():
+        raise RuntimeError("the model returned an empty report")
+    return report
 
 
 class _worktree(_Worktree):

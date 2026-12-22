@@ -9120,3 +9120,20 @@ class TestRefusedExpansion:
         state = refusing.states()[-1]
         assert [s["title"] for s in state.unexpanded_findings["a.py"]] == ["bug B"]
         assert len(state.verified_findings) == 1
+
+
+class TestArtifactFiles:
+    @pytest.fixture
+    def one_bug(self, scripted):
+        scripted.commit("a.py", "eval(input())\n")
+        scripted.answers["inventory"] = _finding_record("bug A", "a.py")
+        return scripted
+
+    def test_blank_report_is_a_failure(self, one_bug):
+        one_bug.answers["report"] = " \n"
+
+        assert one_bug.run().startswith("Audit incomplete: artifact generation has 1")
+        (entry,) = one_bug.states()[-1].artifact_state.values()
+        assert entry["status"] == "failed"
+        assert "empty report" in entry["last_error"]
+        assert not (one_bug.repo / "audit-findings" / "001-bug-a.md").exists()
