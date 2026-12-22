@@ -164,6 +164,7 @@ def _run(manager, tmp_path, code, timeout=20, **kwargs):
         str(tmp_path),
         mcp_manager=manager,
         commands_unrestricted=True,
+        shell_allowed=True,
         report=report,
         **kwargs,
     )
@@ -873,6 +874,7 @@ class TestStops:
             str(tmp_path),
             mcp_manager=manager if bridged else None,
             commands_unrestricted=True,
+            shell_allowed=True,
             cancel_flag=cancel,
         )
         assert time.monotonic() - started < 3
@@ -1085,6 +1087,7 @@ class TestRecords:
             None,
             False,
             commands_unrestricted=True,
+            shell_allowed=True,
             mcp_manager=manager,
         )
         record = tool_msg["_swival_child_calls"]
@@ -1189,6 +1192,7 @@ class TestSetup:
             str(tmp_path),
             mcp_manager=McpManager({}),
             commands_unrestricted=True,
+            shell_allowed=True,
         )
         assert "ModuleNotFoundError" in out
 

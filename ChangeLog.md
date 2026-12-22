@@ -12,6 +12,7 @@ All notable user-facing changes to Swival.
 
   Swival assumed 200K tokens instead of 1M, so it compacted the history much too early.
 
+- `run_python` is not available with `--commands ask` any more, because it could run code without asking.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.
 

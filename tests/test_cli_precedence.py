@@ -33,6 +33,13 @@ def run_cli(tmp_path, monkeypatch):
     return _run
 
 
+@pytest.mark.parametrize("commands, offered", [("all", True), ("ask", False)])
+def test_run_python_is_only_offered_when_it_would_run(run_cli, commands, offered):
+    tools, _ = run_cli("--commands", commands)
+    assert "run_command" in tools
+    assert ("run_python" in tools) is offered
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="uses symlinks")
 def test_allowed_command_is_not_a_link_the_model_could_change(
     run_cli, tmp_path, monkeypatch

@@ -93,6 +93,7 @@ def test_timeout_is_reported_as_failure(tmp_path, output_size):
         thinking_state=None,
         verbose=False,
         commands_unrestricted=True,
+        shell_allowed=True,
     )
     result = _msg_content(message)
     assert result.startswith("error: command timed out after 1s")
@@ -133,6 +134,7 @@ def test_dispatch_runs_when_unrestricted(tmp_base):
         {"code": "print('via dispatch')"},
         tmp_base,
         commands_unrestricted=True,
+        shell_allowed=True,
     )
     assert "via dispatch" in result
     assert not result.startswith("error:")
@@ -144,6 +146,7 @@ def test_dispatch_passes_timeout(tmp_base):
         {"code": "import time; time.sleep(5)", "timeout": 1},
         tmp_base,
         commands_unrestricted=True,
+        shell_allowed=True,
     )
     assert "timed out" in result
 
@@ -173,6 +176,7 @@ def test_dispatch_invalid_timeout(tmp_base):
         {"code": "print(1)", "timeout": "abc"},
         tmp_base,
         commands_unrestricted=True,
+        shell_allowed=True,
     )
     assert result.startswith("error:")
     assert "timeout" in result
@@ -266,3 +270,20 @@ def test_find_python_executable_falls_back_to_path(monkeypatch):
         lambda name: "/usr/bin/python3" if name == "python3" else None,
     )
     assert tools_mod._find_python_executable() == "/usr/bin/python3"
+
+
+def test_dispatch_refuses_when_commands_need_approval(tmp_path):
+    from swival.agent import resolve_command_policy
+
+    _, unrestricted, policy = resolve_command_policy("ask", str(tmp_path))
+    result = dispatch(
+        "run_python",
+        {"code": "open('ran.txt', 'w').close()"},
+        str(tmp_path),
+        commands_unrestricted=unrestricted,
+        shell_allowed=policy.shell_allowed,
+        command_policy=policy,
+    )
+    assert result.startswith("error:")
+    assert "not available" in result
+    assert not (tmp_path / "ran.txt").exists()

@@ -534,6 +534,7 @@ class TestWrapPoints:
             {"code": "print(1)"},
             str(tmp_path),
             commands_unrestricted=True,
+            shell_allowed=True,
             net_jail=JAIL,
         )
         assert captured_popen["argv"][: len(JAIL)] == JAIL

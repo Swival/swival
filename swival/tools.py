@@ -4484,8 +4484,8 @@ def dispatch(name: str, args: dict, base_dir: str, **kwargs) -> str:
             tool_meta=kwargs.get("tool_meta"),
         )
     elif name == "run_python":
-        unrestricted = kwargs.get("commands_unrestricted", False)
-        if not unrestricted:
+        # In ask mode, the user approves commands but would never see this code.
+        if not kwargs.get("shell_allowed", False):
             return (
                 "error: run_python tool is not available in this session. "
                 "Enable --commands all (or --yolo) to allow arbitrary code execution."

@@ -10602,9 +10602,8 @@ def _run_main(args, report, _write_report, parser):
             or _large_context
         )
 
-    # The run_python tool runs arbitrary code, so it also requires the
-    # unrestricted-commands grant and a real interpreter to run.
-    _python_tool = commands_unrestricted and _large_context and python_tool_available()
+    # run_python can run anything, so it needs the same permission as run_shell_command.
+    _python_tool = shell_allowed and _large_context and python_tool_available()
     # Resolve metaskill names for tool exposure
     _ms_arg = getattr(args, "metaskills", _UNSET)
     _metaskills_policy_val = _ms_arg if _ms_arg is not _UNSET and _ms_arg else "local"
