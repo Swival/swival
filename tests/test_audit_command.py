@@ -3231,7 +3231,7 @@ class TestHighNoneSecondOpinion:
             return _3B_EXPANSION_RESPONSE
 
         monkeypatch.setattr("swival.audit._call_audit_llm", fake_call)
-        findings = _phase3_deep_review("a.py", state, ctx)
+        findings, _ = _phase3_deep_review("a.py", state, ctx)
         return state, counts, findings
 
     def test_high_priority_empty_inventory_gets_second_opinion(
@@ -9051,3 +9051,72 @@ class TestBatchInterrupt:
 
         assert started == [0, 1]
         assert reported == [(0, 0), (1, 10)]
+
+
+class TestRefusedExpansion:
+    """One finding of a file is refused by the model while its sibling expands."""
+
+    @pytest.fixture
+    def refusing(self, scripted):
+        scripted.commit("a.py", "eval(input())\n")
+        scripted.answers["inventory"] = (
+            _finding_record("bug A", "a.py")
+            + "\n"
+            + _finding_record("bug B", "a.py", 2)
+        )
+        self.expansion = scripted.answers["expand"]
+        scripted.answers["expand"] = lambda prompt: (
+            "I can't help with that." if "Title: bug B" in prompt else self.expansion
+        )
+        return scripted
+
+    def test_refused_finding_is_kept_and_reported(self, refusing):
+        result = refusing.run()
+
+        assert result.startswith("Audit incomplete: 1 finding(s)")
+        assert "Use /audit --resume" in result
+        state = refusing.states()[-1]
+        assert [s["title"] for s in state.unexpanded_findings["a.py"]] == ["bug B"]
+        assert [f.title for f in state.proposed_findings] == ["bug A"]
+        findings_dir = refusing.repo / "audit-findings"
+        assert (findings_dir / "001-bug-a.md").exists()
+        assert "bug B" in (findings_dir / "README.md").read_text()
+
+    def test_readme_is_written_when_the_other_finding_is_rejected(self, refusing):
+        refusing.verify = lambda tree, prompt: "NOTREPRODUCED"
+        assert refusing.run().startswith("Audit incomplete: 1 finding(s)")
+        readme = refusing.repo / "audit-findings" / "README.md"
+        assert "bug B" in readme.read_text()
+
+    def test_resume_retries_only_the_refused_finding(self, refusing):
+        refusing.run()
+        refusing.answers["expand"] = self.expansion
+        refusing.prompts.clear()
+
+        result = refusing.run("--resume")
+
+        assert result.startswith("Audit complete. 2 finding(s)")
+        assert refusing.prompts_for("inventory") == []
+        (expanded,) = refusing.prompts_for("expand")
+        assert "Title: bug B" in expanded
+        assert len(refusing.prompts_for("panel")) == 3
+        assert all("bug B" in p for p in refusing.prompts_for("panel"))
+        assert len(refusing.prompts_for("report")) == 1
+        state = refusing.states()[-1]
+        assert state.phase == "done"
+        assert state.unexpanded_findings == {}
+        findings_dir = refusing.repo / "audit-findings"
+        assert sorted(p.name for p in findings_dir.glob("*.md")) == [
+            "001-bug-a.md",
+            "002-bug-b.md",
+            "README.md",
+        ]
+        assert "could not be expanded" not in (findings_dir / "README.md").read_text()
+
+    @pytest.mark.parametrize("arg", ["--resume", "--regen"])
+    def test_finding_refused_again_stays_pending(self, refusing, arg):
+        first = refusing.run()
+        assert refusing.run(arg) == first
+        state = refusing.states()[-1]
+        assert [s["title"] for s in state.unexpanded_findings["a.py"]] == ["bug B"]
+        assert len(state.verified_findings) == 1

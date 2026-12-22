@@ -98,7 +98,11 @@ Each escalated file goes through a two-step deep review.
 
 Both steps see more than the file itself. Swival resolves the cross-file functions the file actually calls, preferring explicit imports and falling back to the dependency index built in Phase 1, and appends their exact committed bodies as a "Called function definitions" section, each labeled with its own path and line span. A validation helper that lives two files away is reviewed next to its call site, which is what lets a finding land on the helper that is actually broken rather than on the caller. The section is budgeted (8000 bytes per definition, 24000 bytes per prompt); callees that do not fit degrade to one-line pointers instead of vanishing. The same enrichment rides along on the evidence bundles used in verification, adjudication, and report generation.
 
-The two are merged into canonical `FindingRecord` objects. Parse failures trigger an automatic LLM repair pass; if repair also fails, the entire file gets one analytical retry. When a file rated ESCALATE_HIGH by triage comes back with an empty inventory, the inventory call is re-asked once with the identical prompt: an empty result on the files triage rated highest is the most likely place for a small model to over-suppress, and one bounded re-ask catches the sampling noise.
+The two are merged into canonical `FindingRecord` objects. Parse failures trigger an automatic LLM repair pass; if repair also fails, the entire file gets one analytical retry.
+
+If the model refuses to expand some of the findings, the audit continues with the others, and `--resume` tries again later.
+
+When a file rated ESCALATE_HIGH by triage comes back with an empty inventory, the inventory call is re-asked once with the identical prompt: an empty result on the files triage rated highest is the most likely place for a small model to over-suppress, and one bounded re-ask catches the sampling noise.
 
 When a file plus its context exceeds the model's context window, the evidence is head-truncated to fit. The prompts are ordered so the least valuable content goes first: the cross-file callee section, then the tail of the file, never the path declaration or the finding under expansion. Truncation is no longer silent: each truncated call emits a warning during the run, shows up in the end-of-phase metrics, and any file deep-reviewed on partial evidence is listed in the README ("N file(s) deep-reviewed with truncated Phase 3 evidence"). Partial evidence means the context window was too small for the file; re-run with a larger context or split the file.
 
@@ -335,6 +339,7 @@ Audit state is persisted in `.swival/audit/<run_id>/state.json`. This includes:
 - Verification status for each finding (pending, running, verified, discarded, failed)
 - Metrics (parse failures, repair successes, analytical retries, verifier answers without a verdict token, adjudication lens retries, truncated calls, empty-response retries, ESCALATE_HIGH second opinions)
 - Files whose Phase 3 evidence was truncated to fit the context window
+- Findings that could not be expanded in Phase 3
 - Per-file attack-surface scores cached from Phase 1
 - Current phase and per-finding artifact state (status, stable index, filenames, attempts, last error code, last patch budget used)
 - `select_all` flag (whether the run was started with `--all`) and `measure_triage` flag (whether the run was started with `--measure-triage`)
@@ -355,6 +360,12 @@ If verification produces partial results (some findings verified, some failed), 
 
 ```text
 Audit incomplete: 2 findings not verified after 3 attempts (1 failed). Use /audit --resume to retry.
+```
+
+If some findings could not be expanded in Phase 3, the README lists them under "Unexpanded findings", and `--resume` retries only those:
+
+```text
+Audit incomplete: 1 finding(s) could not be expanded in deep review. Use /audit --resume to retry.
 ```
 
 If Phase 5 patch or report generation fails for some verified findings, the run stays in the `"artifacts"` phase with per-finding status recorded:

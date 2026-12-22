@@ -307,6 +307,7 @@ class DeepReviewResult:
     path: str
     findings: list[FindingRecord] | None = None
     error: str | None = None
+    unexpanded: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -367,6 +368,8 @@ class AuditRunState:
     # file whose evidence was head-truncated to fit the context window. A file
     # listed here was deep-reviewed on partial evidence.
     truncated_files: dict[str, int] = field(default_factory=dict)
+    # path -> findings the model refused to detail, that --resume will retry.
+    unexpanded_findings: dict[str, list[dict]] = field(default_factory=dict)
     # In-memory content cache (path -> content), never persisted. The commit
     # is fixed for the run, so entries never invalidate; concurrent duplicate
     # fills from worker threads are idempotent dict writes.
@@ -423,6 +426,7 @@ class AuditRunState:
             "measurement_escalated_paths": sorted(self.measurement_escalated_paths),
             "adjudication_discarded": self.adjudication_discarded,
             "truncated_files": dict(self.truncated_files),
+            "unexpanded_findings": self.unexpanded_findings,
         }
         state_path = d / "state.json"
         tmp = state_path.with_suffix(".tmp")
@@ -483,6 +487,7 @@ class AuditRunState:
             ),
             adjudication_discarded=blob.get("adjudication_discarded", []),
             truncated_files=blob.get("truncated_files", {}),
+            unexpanded_findings=blob.get("unexpanded_findings", {}),
         )
         return state
 
@@ -3540,13 +3545,62 @@ def _scf_below_min_severity(finding_type: str, severity: str) -> bool:
     return severity.strip().lower() not in _SECURITY_CONTROL_FAILURE_MIN_SEVERITIES
 
 
+def _expand_inventory(
+    inventory: list[dict],
+    path: str,
+    content: str,
+    callee_context: str,
+    state: AuditRunState,
+    ctx: InputContext,
+    ui: AuditUI | None = None,
+) -> tuple[list[FindingRecord], list[dict]]:
+    """Return the expanded findings, and the inventory items that failed."""
+    findings = []
+    failed = []
+    for stub in inventory:
+        try:
+            expansion = _phase3b_expand_one(
+                (stub, path, content, state, ctx), callee_context=callee_context
+            )
+        except Exception as e:
+            _ui_warning(ui, f"expansion failed for {path}: {e}")
+            expansion = None
+        if expansion is None:
+            failed.append(stub)
+            continue
+        if _is_out_of_scope_expansion(expansion):
+            continue
+        if _scf_below_min_severity(expansion.get("type", ""), stub.get("severity", "")):
+            continue
+        findings.append(_canonicalize_finding(stub, expansion, path))
+    return findings, failed
+
+
+def _retry_unexpanded(
+    path: str,
+    state: AuditRunState,
+    ctx: InputContext,
+    ui: AuditUI | None = None,
+) -> DeepReviewResult:
+    """Retry only the failed expansions of a file that was already reviewed."""
+    content = _git_show(path, ctx.base_dir)
+    callee_context = _gather_callee_context(path, content, state, ctx)
+    findings, failed = _expand_inventory(
+        state.unexpanded_findings[path], path, content, callee_context, state, ctx, ui
+    )
+    return DeepReviewResult(path=path, findings=findings, unexpanded=failed)
+
+
 def _phase3_deep_review(
     path: str,
     state: AuditRunState,
     ctx: InputContext,
     ui: AuditUI | None = None,
-) -> list[FindingRecord]:
-    """Deep review a single escalated file using inventory + expansion."""
+) -> tuple[list[FindingRecord], list[dict]]:
+    """Deep review a single escalated file using inventory + expansion.
+
+    Returns the findings, and the inventory items that couldn't be expanded.
+    """
     content = _git_show(path, ctx.base_dir)
 
     # Computed once per file: 3a and every 3b expansion share the same
@@ -3567,41 +3621,23 @@ def _phase3_deep_review(
                 path, state, ctx, content, callee_context=callee_context
             )
     if not inventory:
-        return []
+        return [], []
 
-    expansion_items = [(stub, path, content, state, ctx) for stub in inventory]
-    expansions = []
-    for item in expansion_items:
-        try:
-            expansions.append(_phase3b_expand_one(item, callee_context=callee_context))
-        except Exception as e:
-            _ui_warning(ui, f"expansion failed for {path}: {e}")
-            expansions.append(None)
-
-    findings = []
-    failed_expansions = 0
-    for stub, expansion in zip(inventory, expansions):
-        if expansion is None:
-            failed_expansions += 1
-            continue
-        if _is_out_of_scope_expansion(expansion):
-            continue
-        if _scf_below_min_severity(expansion.get("type", ""), stub.get("severity", "")):
-            continue
-        findings.append(_canonicalize_finding(stub, expansion, path))
-
-    if failed_expansions > 0:
+    findings, failed = _expand_inventory(
+        inventory, path, content, callee_context, state, ctx, ui
+    )
+    if failed:
         if not findings:
             raise ValueError(
-                f"all {failed_expansions} expansion(s) failed for {path} "
+                f"all {len(failed)} expansion(s) failed for {path} "
                 f"({len(inventory)} inventory finding(s))"
             )
         _ui_warning(
             ui,
-            f"  {path}: {failed_expansions}/{len(inventory)} expansion(s) failed, "
+            f"  {path}: {len(failed)}/{len(inventory)} expansion(s) failed, "
             f"{len(findings)} finding(s) retained",
         )
-    return findings
+    return findings, failed
 
 
 def _deep_review_one(
@@ -3617,15 +3653,15 @@ def _deep_review_one(
     giving up.
     """
     try:
-        findings = _phase3_deep_review(path, state, ctx, ui=ui)
-        return DeepReviewResult(path=path, findings=findings)
+        findings, unexpanded = _phase3_deep_review(path, state, ctx, ui=ui)
+        return DeepReviewResult(path=path, findings=findings, unexpanded=unexpanded)
     except (ValueError, RuntimeError) as e:
         if isinstance(e, ValueError):
             _bump_metric(state.metrics, "analytical_retries")
         _ui_info(ui, f"  retrying deep review for {path} after error: {e}")
         try:
-            findings = _phase3_deep_review(path, state, ctx, ui=ui)
-            return DeepReviewResult(path=path, findings=findings)
+            findings, unexpanded = _phase3_deep_review(path, state, ctx, ui=ui)
+            return DeepReviewResult(path=path, findings=findings, unexpanded=unexpanded)
         except (ValueError, RuntimeError) as e2:
             return DeepReviewResult(path=path, error=str(e2))
 
@@ -4347,7 +4383,15 @@ def _phase45_adjudicate(
 ) -> None:
     """Drive the Phase 4.5 gate over all verified findings, mutating state."""
     findings = state.verified_findings
-    items = list(enumerate(findings))
+    # After --resume, don't judge the same findings twice.
+    # A new title would also change the names of the files we already wrote.
+    items = [
+        (i, vf)
+        for i, vf in enumerate(findings)
+        if _artifact_key(vf) not in state.artifact_state
+    ]
+    if not items:
+        return
     # Rebuild the outcome tallies from state so the per-drop delta adjustments
     # below stay correct on --resume, where Phase 4 did not run in this process.
     verify_discarded = sum(
@@ -4370,12 +4414,16 @@ def _phase45_adjudicate(
     results = _run_batch(
         _fn, items, max_workers=max(1, workers), ui=ui, label_for=_label
     )
+    judged = {i: result for (i, _vf), result in zip(items, results)}
 
     kept: list[VerifiedFinding] = []
     dropped = 0
     recalibrated = 0
-    for i, result in enumerate(results):
-        vf = findings[i]
+    for i, vf in enumerate(findings):
+        if i not in judged:
+            kept.append(vf)
+            continue
+        result = judged[i]
         if result is None:
             kept.append(vf)
             ph.advance()
@@ -4832,6 +4880,23 @@ def _render_findings_readme(state: AuditRunState, *, repo_name: str = "audit") -
         )
         lines.append("")
 
+    if state.unexpanded_findings:
+        lines.append("## Unexpanded findings")
+        lines.append("")
+        lines.append(
+            "Deep review listed these possible findings, but the model gave no "
+            "usable details for them, so they were never verified. "
+            "Run `/audit --resume` to retry them."
+        )
+        lines.append("")
+        for path, stubs in sorted(state.unexpanded_findings.items()):
+            for stub in stubs:
+                title = _escape_cell(stub.get("title", "untitled"))
+                sev = _escape_cell(stub.get("severity", ""))
+                location = _escape_cell(stub.get("location", path))
+                lines.append(f"- **{title}** ({sev}, {location})")
+        lines.append("")
+
     lines.append("## Run details")
     lines.append("")
     lines.append(f"- run id: `{state.run_id}`")
@@ -4885,8 +4950,8 @@ def _write_findings_readme(state: AuditRunState, base_dir: str) -> bool:
     """Write ``audit-findings/README.md`` if there is something to index.
 
     Returns ``True`` when a README was written, ``False`` when the gate
-    rejected the run (no written artifact and nothing the adjudication gate
-    dropped worth recording).
+    rejected the run (no written artifact, no finding dropped by the
+    adjudication gate, and none left to expand).
 
     When the gate rejects but a previous README is still on disk, the stale
     file is removed. Otherwise a failed ``--regen`` that flipped every
@@ -4903,7 +4968,10 @@ def _write_findings_readme(state: AuditRunState, base_dir: str) -> bool:
     # An audit that drops every finding in adjudication still owes the reader a
     # README explaining what was thrown out and why.
     has_drops = bool(state.adjudication_discarded)
-    if (not state.verified_findings or not has_written) and not has_drops:
+    has_unexpanded = bool(state.unexpanded_findings)
+    if (not state.verified_findings or not has_written) and not (
+        has_drops or has_unexpanded
+    ):
         if target.exists():
             target.unlink()
         return False
@@ -5436,6 +5504,10 @@ def _run_pipeline_body(
                         ui.finding(f.severity, f.title, f.source_file)
                     state.proposed_findings.extend(result.findings)
                 state.deep_reviewed_files.add(result.path)
+                if result.unexpanded:
+                    state.unexpanded_findings[result.path] = result.unexpanded
+                else:
+                    state.unexpanded_findings.pop(result.path, None)
                 done = len(state.deep_reviewed_files)
                 label = f"{n} finding(s)" if n else "no findings"
                 if not ui.is_live:
@@ -5444,6 +5516,23 @@ def _run_pipeline_body(
                 ph.advance()
 
             return _on_result
+
+        if state.unexpanded_findings:
+            retry_paths = list(state.unexpanded_findings)
+            ph3u = _phase_open(ui, "deep_review", total=len(retry_paths))
+            if not ui.is_live:
+                fmt.info(
+                    f"phase 3: retrying failed expansions in {len(retry_paths)} files..."
+                )
+            _run_batch(
+                lambda path: _retry_unexpanded(path, state, ctx, ui=ui),
+                retry_paths,
+                max_workers=workers,
+                ui=ui,
+                label_for=str,
+                on_result=_make_review_collector(len(state.candidate_files), ph3u),
+            )
+            ph3u.complete("retried failed expansions")
 
         for _dr_attempt in range(3):
             pending = [
@@ -5838,6 +5927,16 @@ def _run_pipeline_body(
         if state.measure_triage:
             _emit_measure_triage_recall(state)
 
+        n_unexpanded = sum(len(v) for v in state.unexpanded_findings.values())
+        if n_unexpanded:
+            state.save()
+            msg = (
+                f"Audit incomplete: {n_unexpanded} finding(s) could not be expanded "
+                f"in deep review. Use /audit --resume to retry."
+            )
+            ui.incomplete(msg)
+            return msg
+
         state.phase = "done"
         state.save()
     else:
@@ -5954,6 +6053,8 @@ def _run_audit_phases(
                 f"({label} findings)"
             )
         else:
+            if state.unexpanded_findings:
+                state.phase = "deep_review"
             fmt.info(f"resuming audit run {state.run_id} from phase {state.phase}")
     else:
         try:
