@@ -7951,7 +7951,7 @@ def build_parser():
     review_group.add_argument(
         "--trace-dir",
         type=str,
-        default=None,
+        default=_UNSET,
         metavar="DIR",
         help="Write HuggingFace-compatible JSONL session trace to DIR.",
     )
@@ -8601,6 +8601,8 @@ def main():
             "--no-instructions and --instructions-full cannot be used together"
         )
     apply_config_to_args(args, file_config)
+    if getattr(args, "trace_dir", None):
+        args.trace_dir = os.path.expanduser(args.trace_dir)
     _resolve_instruction_flags(
         args,
         no_instructions_cli=_no_instructions_cli,

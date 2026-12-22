@@ -47,6 +47,9 @@ def merged_args(tmp_path, monkeypatch):
             {"system_prompt": "Hi", "no_system_prompt": False},
         ),
         ('system_prompt = "Hi"', ["--no-system-prompt"], {"no_system_prompt": True}),
+        ("", [], {"trace_dir": None}),
+        ('trace_dir = "traces"', [], {"trace_dir": "traces"}),
+        ('trace_dir = "traces"', ["--trace-dir", "other"], {"trace_dir": "other"}),
     ],
 )
 def test_flags_win_over_the_config(merged_args, config, flags, expected):
@@ -59,6 +62,12 @@ def test_no_subagents_reaches_the_session(merged_args, tmp_path):
 
     args = merged_args("subagents = true", "--no-subagents")
     assert args_to_session_kwargs(args, str(tmp_path))["subagents"] is False
+
+
+def test_trace_dir_expands_the_home_directory(merged_args, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert merged_args('trace_dir = "~/t"').trace_dir == str(tmp_path / "t")
 
 
 @pytest.fixture
