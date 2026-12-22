@@ -9069,21 +9069,25 @@ class TestRegenPicksFinishedRuns:
 
 class TestBatchInterrupt:
     def test_queued_items_are_dropped_and_finished_ones_reported(self):
+        import threading
         import time
 
         from swival.audit import _run_batch
 
         started, reported = [], []
+        second_started = threading.Event()
 
         def work(item):
             started.append(item)
             if item:
+                second_started.set()
                 time.sleep(0.3)
             return item * 10
 
         def on_result(idx, item, result):
             reported.append((item, result))
             if item == 0:
+                second_started.wait(timeout=5)
                 raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):

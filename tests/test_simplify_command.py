@@ -176,9 +176,11 @@ def test_interrupt_stops_the_other_reviewers(monkeypatch, tmp_path):
     import time
 
     stopped = []
+    all_started = threading.Barrier(len(_REVIEW_ROLES), timeout=5)
 
     def fake_loop(messages, tools, **kwargs):
         role = _role_from_messages(messages)
+        all_started.wait()
         if role == "local":
             raise KeyboardInterrupt
         deadline = time.monotonic() + 5
