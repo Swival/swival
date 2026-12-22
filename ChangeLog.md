@@ -9,7 +9,7 @@ All notable user-facing changes to Swival.
 - New Claude models, such as `claude-opus-5-6`, now get their real context window with the Anthropic and OpenRouter providers.
   Swival assumed 200K tokens instead of 1M, so it compacted the history much too early.
 - Secrets are better protected:
-  - `/restore` now respects `encrypt_secrets` and `llm_filter`.
+  - `/restore` and `/audit` now respect `encrypt_secrets` and `llm_filter`.
   - AWS-style keys at the start of a line in tool calls, and custom tokens with a `-` or `_`, are now encrypted.
   - If the removal of API keys from an old `cache.db` file was interrupted, it now finishes the next time.
 - `run_python` is not available with `--commands ask` any more, because it could run code without asking.

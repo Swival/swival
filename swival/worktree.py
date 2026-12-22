@@ -602,6 +602,8 @@ def call_llm_text(
         user_agent=llm_kwargs.get("user_agent"),
         provider_timeout=llm_kwargs.get("provider_timeout", 900),
         prompt_cache=True,
+        secret_shield=loop_kwargs.get("secret_shield"),
+        llm_filter=loop_kwargs.get("llm_filter"),
         session_cost=loop_kwargs.get("session_cost"),
         exposure=meter.recorder("auxiliary") if meter is not None else None,
         **_provider_extra_kwargs(llm_kwargs),

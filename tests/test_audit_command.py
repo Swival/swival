@@ -8754,6 +8754,43 @@ class TestAuditSessionCost:
         assert captured["pricing_provider"] == "google"
 
 
+def test_direct_calls_encrypt_and_filter_secrets(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from swival.audit import _call_audit_llm
+    from swival.secrets import SecretShield
+
+    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    sent = []
+
+    def completion(**kwargs):
+        sent.append(kwargs["messages"][-1]["content"])
+        message = SimpleNamespace(content=sent[-1], tool_calls=None, role="assistant")
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
+
+    def fake_filter(script, messages, **kwargs):
+        assert script == "my-filter"
+        return [{**m, "content": m["content"] + " filtered"} for m in messages]
+
+    monkeypatch.setattr("litellm.completion", completion)
+    monkeypatch.setattr("swival.filter.run_llm_filter", fake_filter)
+    ctx = _make_ctx(tmp_path)
+    ctx.loop_kwargs = {
+        "api_base": "http://127.0.0.1:1/v1",
+        "model_id": "m",
+        "llm_kwargs": {"provider": "generic", "api_key": "k"},
+        "secret_shield": SecretShield(key=bytes(16)),
+        "llm_filter": "my-filter",
+    }
+
+    answer = _call_audit_llm(ctx, [{"role": "user", "content": f"key = {token}"}])
+
+    assert token not in sent[0]
+    assert sent[0].endswith(" filtered")
+    assert answer == f"key = {token} filtered"
+
+
 def _finding_record(title: str, path: str, line: int = 1) -> str:
     return (
         f"@@ finding @@\ntitle: {title}\nseverity: high\nlocation: {path}:{line}\n"

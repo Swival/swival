@@ -1,7 +1,6 @@
 """Shared test fixtures."""
 
 import _thread
-import errno
 import json
 import os
 import shutil
@@ -186,10 +185,10 @@ def process_group_is_gone(pgid: int, deadline: float = 2.0) -> bool:
     while time.monotonic() < end:
         try:
             os.killpg(pgid, 0)
-        except OSError as e:
-            if e.errno == errno.ESRCH:
-                return True
-            raise
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass  # macOS says this while the killed processes are still zombies
         time.sleep(0.05)
     return False
 
