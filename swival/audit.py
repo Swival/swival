@@ -2056,6 +2056,11 @@ def _write_audit_trace(
 # ---------------------------------------------------------------------------
 
 
+def _sendable(text: str) -> str:
+    """Replace what can't be sent as UTF-8, such as an old Latin-1 file name."""
+    return text.encode("utf-8", "replace").decode()
+
+
 def _call_audit_llm(
     ctx: InputContext,
     messages: list[dict],
@@ -2085,9 +2090,9 @@ def _call_audit_llm(
         return text
 
     user_msg = messages[-1]
-    original_text = user_msg.get("content", "")
+    original_text = _sendable(user_msg.get("content", ""))
     limit = len(original_text)
-    messages = list(messages)
+    messages = [*messages[:-1], {**user_msg, "content": original_text}]
     overflowed_once = False
     shrinks = 0
 
@@ -3691,7 +3696,7 @@ def _gather_evidence(
         callee_context = _gather_callee_context_for_paths(paths, contents, state, ctx)
         if callee_context != _CALLEE_NONE:
             text += f"\n\n{_CALLEE_SECTION_HEADER}\n{callee_context}"
-    return text, len(parts)
+    return _sendable(text), len(parts)
 
 
 _REPRODUCE_KEYWORD = "REPRODUCED"
@@ -4984,7 +4989,7 @@ def _write_findings_readme(state: AuditRunState, base_dir: str) -> bool:
     artifact_dir.mkdir(parents=True, exist_ok=True)
     text = _render_findings_readme(state, repo_name=repo_name)
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", errors="replace")
     tmp.replace(target)
     return True
 

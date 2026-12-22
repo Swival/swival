@@ -8947,6 +8947,46 @@ class TestAuditedContent:
         assert not reader.is_alive(), "reading the file never finished"
         assert out == {name: "x = 1\n", "a.py": "x = 1\n"}
 
+    def test_non_utf8_file_name_can_be_sent_to_the_model(self, monkeypatch, tmp_path):
+        from swival.audit import _call_audit_llm, _gather_evidence
+
+        name = b"caf\xe9.py".decode("utf-8", "surrogateescape")
+        sent = []
+
+        def fake_call(loop_kwargs, messages, *, temperature=None):
+            sent.append(messages[-1]["content"])
+            return "ok", None
+
+        monkeypatch.setattr("swival.worktree.call_llm_text", fake_call)
+        _call_audit_llm(
+            _make_ctx(tmp_path),
+            [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": f"Primary file: {name}"},
+            ],
+        )
+        assert sent == ["Primary file: caf?.py"]
+
+        finding = FindingRecord(
+            title="bug",
+            finding_type="code execution",
+            severity="high",
+            locations=[f"{name}:1"],
+            preconditions=[],
+            proof=[],
+            fix_outline="",
+            source_file=name,
+        )
+        state = AuditRunState(
+            run_id="r",
+            scope=AuditScope("main", "abc", [name], [name], []),
+            queued_files=[name],
+            _content_cache={name: "eval(input())"},
+        )
+        evidence, n_files = _gather_evidence(finding, state, _make_ctx(tmp_path))
+        assert n_files == 1
+        assert "--- caf?.py ---" in evidence
+
     def test_own_state_files_do_not_trigger_the_dirty_warning(
         self, scripted, monkeypatch
     ):
@@ -9137,6 +9177,15 @@ class TestArtifactFiles:
         assert entry["status"] == "failed"
         assert "empty report" in entry["last_error"]
         assert not (one_bug.repo / "audit-findings" / "001-bug-a.md").exists()
+
+    def test_lone_surrogate_does_not_stop_the_run(self, one_bug):
+        one_bug.answers["inventory"] = _finding_record("bug \ud83d A", "a.py")
+        one_bug.answers["report"] = "# report \ud83d\n"
+
+        assert one_bug.run().startswith("Audit complete. 1 finding(s)")
+        findings_dir = one_bug.repo / "audit-findings"
+        assert (findings_dir / "001-bug-a.md").read_text() == "# report ?\n"
+        assert "bug ? A" in (findings_dir / "README.md").read_text()
 
     @pytest.mark.parametrize(
         "config",
