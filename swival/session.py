@@ -546,6 +546,7 @@ class Session:
             self.commands,
             self.base_dir,
             approved_buckets=self.approved_buckets,
+            writable_dirs=self._allowed_dir_paths,
         )
 
         self._shell_allowed = self._command_policy.shell_allowed

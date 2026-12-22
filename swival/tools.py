@@ -3763,15 +3763,13 @@ def _run_argv_command(
 
     if unrestricted:
         if "/" in cmd_name or "\\" in cmd_name:
-            candidate = Path(cmd_name)
-            if not candidate.is_absolute():
-                candidate = Path(base_dir) / candidate
-            resolved_path = str(candidate.resolve())
+            # Programs like cargo or a venv's python need to run under the name of their link.
+            resolved_path = str(Path(base_dir).resolve() / cmd_name)
         else:
             found = shutil.which(cmd_name, path=child_path)
             if found is None:
                 return f"error: command not found on PATH: {cmd_name!r}"
-            resolved_path = str(Path(found).resolve())
+            resolved_path = str(Path(found).absolute())
     else:
         if "/" in cmd_name or "\\" in cmd_name:
             allowed = ", ".join(sorted(resolved_commands)) or "(none)"
@@ -3784,6 +3782,10 @@ def _run_argv_command(
         if resolved_path is None:
             allowed = ", ".join(sorted(resolved_commands)) or "(none)"
             return f"error: command {cmd_name!r} is not allowed. Allowed commands: {allowed}"
+
+    if net_jail and not Path(resolved_path).is_relative_to(base_path.resolve()):
+        # nono may not be allowed to read the directory of the link.
+        resolved_path = str(Path(resolved_path).resolve())
 
     timeout = clamp_timeout(timeout)
 

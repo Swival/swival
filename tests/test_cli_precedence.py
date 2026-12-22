@@ -1,0 +1,48 @@
+"""What main() hands to the run when a flag and swival.toml disagree."""
+
+import os
+import sys
+
+import pytest
+
+from swival import agent
+
+
+@pytest.fixture
+def run_cli(tmp_path, monkeypatch):
+    """Run main() with a fake agent loop, and return the tools and settings it got."""
+
+    def _run(*flags):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setenv("SWIVAL_SKIP_ONBOARDING", "1")
+        argv = ["swival", "--base-dir", str(tmp_path / "work"), *flags]
+        argv += ["--provider", "generic", "--base-url", "http://127.0.0.1:1/v1"]
+        argv += ["--model", "m", "--max-context-tokens", "200000", "task"]
+        (tmp_path / "work").mkdir()
+        monkeypatch.setattr(sys, "argv", argv)
+        seen = []
+
+        def fake_loop(messages, tools, **kwargs):
+            seen.append(({t["function"]["name"] for t in tools}, kwargs))
+            return "done", False
+
+        monkeypatch.setattr(agent, "run_agent_loop", fake_loop)
+        agent.main()
+        return seen[0]
+
+    return _run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses symlinks")
+def test_allowed_command_is_not_a_link_the_model_could_change(
+    run_cli, tmp_path, monkeypatch
+):
+    real = tmp_path / "real"
+    real.write_text("#!/bin/sh\n")
+    real.chmod(0o755)
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    (extra / "applet").symlink_to(real)
+    monkeypatch.setenv("PATH", f"{extra}{os.pathsep}/usr/bin:/bin")
+    _, settings = run_cli("--commands", "applet", "--add-dir", str(extra))
+    assert settings["resolved_commands"]["applet"] == str(real)

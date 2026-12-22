@@ -9448,13 +9448,35 @@ def parse_cli_commands(value: str) -> str | list[str]:
     return parsed
 
 
+def _goes_through(path: Path, directories: list[Path]) -> bool:
+    """Whether *path*, or any link followed to reach its target, is in one of *directories*."""
+    current = Path()
+    parts = list(reversed(path.parts))
+    while parts:
+        part = parts.pop()
+        if part == "..":
+            current = current.parent
+            continue
+        current /= part
+        # On macOS, the same directory can be written with another letter case.
+        if any(d.exists() and current.samefile(d) for d in directories):
+            return True
+        if current.is_symlink():
+            parts.extend(reversed(current.readlink().parts))
+            current = current.parent
+    return False
+
+
 def resolve_commands(
     commands: list[str],
     base_dir: str,
+    *,
+    writable_dirs: list[Path] | tuple = (),
 ) -> dict[str, str]:
     """Validate a whitelist of commands against PATH, reject commands inside workspace.
 
     Returns resolved_commands dict mapping name -> absolute path.
+    *writable_dirs* are the other directories the model can write to.
     Only called for whitelist mode (list of command names).
     Raises ConfigError for invalid commands.
     """
@@ -9471,13 +9493,18 @@ def resolve_commands(
         cmd_path = shutil.which(name, path=child_path)
         if cmd_path is None:
             raise ConfigError(f"command {name!r} not found on PATH")
-        abs_path = Path(cmd_path).resolve()
+        found = Path(cmd_path).absolute()
+        abs_path = found.resolve()
         if abs_path.is_relative_to(base_resolved):
             raise ConfigError(
                 f"command {name!r} resolves to {abs_path}, "
                 f"which is inside base directory {base_resolved}. "
                 f"Commands inside the workspace can be modified by the model."
             )
+        # Programs like cargo or a venv's python need to run under the name of their link.
+        # But we can't trust a link that the model could change.
+        if not _goes_through(found, [base_resolved, *writable_dirs]):
+            abs_path = found
         resolved_commands[name] = str(abs_path)
     return resolved_commands
 
@@ -9487,6 +9514,7 @@ def resolve_command_policy(
     base_dir: str,
     *,
     approved_buckets: set[str] | None = None,
+    writable_dirs: list[Path] | tuple = (),
 ) -> tuple[dict[str, str], bool, CommandPolicy]:
     """Shared by the CLI and Session, so both read the commands setting the same way."""
     if commands is None or commands == "all":
@@ -9500,7 +9528,7 @@ def resolve_command_policy(
             CommandPolicy("ask", approved_buckets=approved_buckets),
         )
     if isinstance(commands, list):
-        resolved = resolve_commands(commands, base_dir)
+        resolved = resolve_commands(commands, base_dir, writable_dirs=writable_dirs)
         return (
             resolved,
             False,
@@ -10541,7 +10569,7 @@ def _run_main(args, report, _write_report, parser):
     all_approved = set(config_buckets) | persisted_buckets
 
     resolved_commands, commands_unrestricted, command_policy = resolve_command_policy(
-        cmds, base_dir, approved_buckets=all_approved
+        cmds, base_dir, approved_buckets=all_approved, writable_dirs=allowed_dirs
     )
 
     shell_allowed = command_policy.shell_allowed

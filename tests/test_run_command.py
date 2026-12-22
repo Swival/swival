@@ -1296,3 +1296,41 @@ def test_failing_checks_are_not_tool_errors(tmp_path, monkeypatch):
     assert not any(block["is_error"] for block in results.values())
     assert sorted(side["parentUuid"] for side in sides) == sorted(results)
     assert all(json.loads(side["content"]) == {"exitCode": 1} for side in sides)
+
+
+@pytest.fixture
+def applet_dir(tmp_path):
+    """A program that prints its own name, and a link to it."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    multicall = bin_dir / "multicall"
+    multicall.write_text('#!/bin/sh\necho "invoked as ${0##*/}: $*"\n')
+    multicall.chmod(0o755)
+    (bin_dir / "applet").symlink_to("multicall")
+    return bin_dir
+
+
+@pytest.mark.parametrize("form", ["path_lookup", "relative", "absolute"])
+def test_unrestricted_keeps_the_symlink_name(tmp_path, applet_dir, monkeypatch, form):
+    monkeypatch.setenv("PATH", f"{applet_dir}{os.pathsep}{os.environ['PATH']}")
+    program = {
+        "path_lookup": "applet",
+        "relative": "./bin/applet",
+        "absolute": str(applet_dir / "applet"),
+    }[form]
+    result = _run_command(
+        [program, "x"], str(tmp_path), resolved_commands={}, unrestricted=True
+    )
+    assert result.strip() == "invoked as applet: x"
+
+
+def test_unrestricted_relative_path_entry(tmp_path, applet_dir, monkeypatch):
+    """A relative PATH entry is looked up from our own directory, not base_dir."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ['PATH']}")
+    result = _run_command(
+        ["applet", "x"], str(workspace), resolved_commands={}, unrestricted=True
+    )
+    assert result.strip() == "invoked as applet: x"
