@@ -3968,7 +3968,7 @@ class CompactionState:
         full = "\n\n".join(self.summaries)
         cap = MAX_CHECKPOINT_TOKENS * 4  # ~4 chars/token estimate
         if len(full) > cap:
-            full = full[:cap] + "\n[... older checkpoints truncated]"
+            full = "[... older checkpoints truncated]\n" + full[-cap:]
         return full
 
 

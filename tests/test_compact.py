@@ -2233,6 +2233,15 @@ class TestCompactionState:
         cap = MAX_CHECKPOINT_TOKENS * 4
         assert len(full) <= cap + 100  # small margin for truncation marker
 
+    def test_get_full_summary_keeps_the_latest_checkpoints(self):
+        state = CompactionState()
+        state.summaries = [f"START-{i} {'x' * 3000} END-{i}" for i in range(5)]
+        full = state.get_full_summary()
+        assert "END-4" in full
+        assert "START-4" in full
+        assert "START-0" not in full
+        assert full.startswith("[... older checkpoints truncated]")
+
     def test_consolidation_failure_drops_oldest(self):
         """When merge fails, oldest summaries are dropped."""
         state = CompactionState(checkpoint_interval=1)
