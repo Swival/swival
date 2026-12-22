@@ -12,6 +12,7 @@ All notable user-facing changes to Swival.
 
   Swival assumed 200K tokens instead of 1M, so it compacted the history much too early.
 
+
 ## 2.0.0
 
 - `/audit` no longer turns a model's refusal into "no findings".

@@ -1043,3 +1043,22 @@ class TestGrepStreaming:
         fp.write_bytes(b"needle\n" * 100 + b"\x00" + b"needle\n")
         monkeypatch.setattr(tools, "GREP_CHUNK_BYTES", 16)
         assert list(_iter_lines(fp)) == []
+
+    @pytest.mark.parametrize("context_lines", [0, 1])
+    def test_byte_cap_reports_the_matches_really_shown(
+        self, tmp_path, monkeypatch, context_lines
+    ):
+        (tmp_path / "long.txt").write_text(("needle " + "x" * 90 + "\n") * 60)
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", 1024)
+        result = _grep("needle", ".", str(tmp_path), context_lines=context_lines)
+        shown = result.count("  Line ")
+        assert 1 < shown < 60
+        assert result.startswith("Found 60 matches")
+        assert f"Results truncated: showing first {shown} matches. Use a" in result
+
+    def test_byte_cap_with_a_single_match_shown(self, tmp_path, monkeypatch):
+        (tmp_path / "long.txt").write_text(("needle " + "x" * 90 + "\n") * 3)
+        monkeypatch.setattr(tools, "MAX_OUTPUT_BYTES", 200)
+        result = _grep("needle", ".", str(tmp_path))
+        assert result.count("  Line ") == 1
+        assert "Results truncated: showing first 1 match. Use a" in result

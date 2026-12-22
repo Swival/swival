@@ -1747,6 +1747,7 @@ def _grep(
 
     output_parts: list[str] = []
     total_bytes = 0
+    shown_matches = 0
     byte_truncated = False
 
     header = f"Found {total_found} match{'es' if total_found != 1 else ''}"
@@ -1784,6 +1785,7 @@ def _grep(
                     break
                 output_parts.append(entry)
                 total_bytes += encoded_len
+                shown_matches += is_match
             if byte_truncated:
                 break
         if byte_truncated:
@@ -1793,7 +1795,8 @@ def _grep(
     if total_found > MAX_GREP_MATCHES or byte_truncated:
         notes.insert(
             0,
-            f"Results truncated: showing first {MAX_GREP_MATCHES} matches. "
+            f"Results truncated: showing first {shown_matches} "
+            f"match{'es' if shown_matches != 1 else ''}. "
             "Use a more specific pattern or path.",
         )
     if notes:
