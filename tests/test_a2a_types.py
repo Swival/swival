@@ -85,16 +85,17 @@ class TestSanitizeSkillId:
 
 class TestMessage:
     def test_to_wire_minimal(self):
-        msg = Message(role="user", parts=[{"type": "text", "text": "hello"}])
+        msg = Message(role="ROLE_USER", parts=[{"text": "hello"}])
         wire = msg.to_wire()
-        assert wire == {"role": "user", "parts": [{"type": "text", "text": "hello"}]}
+        assert wire.pop("messageId")
+        assert wire == {"role": "ROLE_USER", "parts": [{"text": "hello"}]}
         assert "contextId" not in wire
         assert "taskId" not in wire
 
     def test_to_wire_with_ids(self):
         msg = Message(
-            role="user",
-            parts=[{"type": "text", "text": "hello"}],
+            role="ROLE_USER",
+            parts=[{"text": "hello"}],
             context_id="ctx1",
             task_id="task1",
         )
@@ -113,22 +114,22 @@ class TestSendMessageConfiguration:
 
 class TestTaskStatus:
     def test_from_wire(self):
-        ts = TaskStatus.from_wire({"state": "completed"})
-        assert ts.state == "completed"
+        ts = TaskStatus.from_wire({"state": "TASK_STATE_COMPLETED"})
+        assert ts.state == "TASK_STATE_COMPLETED"
         assert ts.message is None
 
     def test_from_wire_with_message(self):
         ts = TaskStatus.from_wire(
             {
-                "state": "input-required",
+                "state": "TASK_STATE_INPUT_REQUIRED",
                 "message": {
-                    "role": "agent",
-                    "parts": [{"type": "text", "text": "Need more info"}],
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": "Need more info"}],
                     "contextId": "ctx1",
                 },
             }
         )
-        assert ts.state == "input-required"
+        assert ts.state == "TASK_STATE_INPUT_REQUIRED"
         assert ts.message is not None
         assert ts.message.context_id == "ctx1"
 
@@ -138,15 +139,15 @@ class TestTask:
         data = {
             "id": "t1",
             "contextId": "c1",
-            "status": {"state": "completed"},
+            "status": {"state": "TASK_STATE_COMPLETED"},
             "artifacts": [
-                {"parts": [{"type": "text", "text": "Done!"}]},
+                {"parts": [{"text": "Done!"}]},
             ],
         }
         task = Task.from_wire(data)
         assert task.id == "t1"
         assert task.context_id == "c1"
-        assert task.state == "completed"
+        assert task.state == "TASK_STATE_COMPLETED"
         assert task.is_terminal
         assert not task.is_interrupted
         assert len(task.artifacts) == 1
@@ -156,15 +157,15 @@ class TestTask:
             "id": "t2",
             "contextId": "c2",
             "status": {
-                "state": "input-required",
+                "state": "TASK_STATE_INPUT_REQUIRED",
                 "message": {
-                    "role": "agent",
-                    "parts": [{"type": "text", "text": "What file?"}],
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": "What file?"}],
                 },
             },
         }
         task = Task.from_wire(data)
-        assert task.state == "input-required"
+        assert task.state == "TASK_STATE_INPUT_REQUIRED"
         assert task.is_interrupted
         assert not task.is_terminal
 
@@ -233,8 +234,18 @@ class TestJsonRpc:
 
 class TestExtractText:
     def test_extract_text_from_parts(self):
-        parts = [{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}]
+        parts = [{"text": "hello"}, {"text": "world"}]
         assert extract_text_from_parts(parts) == "hello\nworld"
+
+    def test_data_and_files(self):
+        parts = [
+            {"data": {"n": 1}},
+            {"url": "https://x.example/a.pdf"},
+            {"raw": "aGk=", "filename": "a.bin"},
+        ]
+        assert extract_text_from_parts(parts) == (
+            '{"n": 1}\n[file: https://x.example/a.pdf]\n[file not shown: a.bin]'
+        )
 
     def test_extract_text_empty(self):
         assert extract_text_from_parts([]) == ""
@@ -243,8 +254,8 @@ class TestExtractText:
         task = Task.from_wire(
             {
                 "id": "t1",
-                "status": {"state": "completed"},
-                "artifacts": [{"parts": [{"type": "text", "text": "result"}]}],
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"parts": [{"text": "result"}]}],
             }
         )
         assert extract_task_text(task) == "result"
@@ -254,16 +265,38 @@ class TestExtractText:
             {
                 "id": "t1",
                 "status": {
-                    "state": "input-required",
+                    "state": "TASK_STATE_INPUT_REQUIRED",
                     "message": {
-                        "role": "agent",
-                        "parts": [{"type": "text", "text": "need input"}],
+                        "role": "ROLE_AGENT",
+                        "parts": [{"text": "need input"}],
                     },
                 },
             }
         )
         assert extract_task_text(task) == "need input"
 
+    @pytest.mark.parametrize(
+        "status_text, expected",
+        [("result", "result"), ("all done", "result\nall done")],
+    )
+    def test_status_message_repeating_an_artifact_is_skipped(
+        self, status_text, expected
+    ):
+        task = Task.from_wire(
+            {
+                "id": "t1",
+                "status": {
+                    "state": "TASK_STATE_COMPLETED",
+                    "message": {
+                        "role": "ROLE_AGENT",
+                        "parts": [{"text": status_text}],
+                    },
+                },
+                "artifacts": [{"parts": [{"text": "result"}]}],
+            }
+        )
+        assert extract_task_text(task) == expected
+
     def test_extract_task_text_empty(self):
-        task = Task.from_wire({"id": "t1", "status": {"state": "completed"}})
+        task = Task.from_wire({"id": "t1", "status": {"state": "TASK_STATE_COMPLETED"}})
         assert extract_task_text(task) == "(empty response)"

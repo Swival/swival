@@ -34,6 +34,12 @@ All notable user-facing changes to Swival.
 - `--serve` and `--acp` use `aws_profile` and `user_agent`.
 - `--sandbox nono` gives read access to the `--add-dir-ro` and `--skills-dir` directories.
 - All the tools of an MCP server are available, even if it lists them over several pages.
+- A2A 1.0 works, including with agents and clients made with the official SDK.
+  - Older Swival versions used another message format, so update both sides together.
+  - The server requires the `A2A-Version: 1.0` header.
+  - It also supports `returnImmediately`, `SubscribeToTask` and pages in `ListTasks`, and a task keeps running if its client disconnects.
+  - An agent that rejects one request is not disabled any more.
+  - The default `--serve` address works from other machines.
 - `/model` accepts OpenRouter variants such as `:nitro`.
 - Output that isn't UTF-8 doesn't end the REPL any more after `!!` or a custom command.
 

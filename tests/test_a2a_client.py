@@ -1,5 +1,7 @@
 """Tests for swival.a2a_client: A2aManager and dispatch integration."""
 
+import json
+
 import pytest
 
 from swival.a2a_client import (
@@ -80,12 +82,17 @@ def _jsonrpc_response(result, req_id=1):
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
+def _send_response(task):
+    """Reply to SendMessage with a task."""
+    return _jsonrpc_response({"task": task})
+
+
 def _completed_task(task_id="t1", context_id="c1", text="Done!"):
     return {
         "id": task_id,
         "contextId": context_id,
-        "status": {"state": "completed"},
-        "artifacts": [{"parts": [{"type": "text", "text": text}]}],
+        "status": {"state": "TASK_STATE_COMPLETED"},
+        "artifacts": [{"parts": [{"text": text}]}],
     }
 
 
@@ -94,10 +101,10 @@ def _input_required_task(task_id="t2", context_id="c2", text="Need more info"):
         "id": task_id,
         "contextId": context_id,
         "status": {
-            "state": "input-required",
+            "state": "TASK_STATE_INPUT_REQUIRED",
             "message": {
-                "role": "agent",
-                "parts": [{"type": "text", "text": text}],
+                "role": "ROLE_AGENT",
+                "parts": [{"text": text}],
             },
         },
     }
@@ -107,7 +114,7 @@ def _working_task(task_id="t3", context_id="c3"):
     return {
         "id": task_id,
         "contextId": context_id,
-        "status": {"state": "working"},
+        "status": {"state": "TASK_STATE_WORKING"},
     }
 
 
@@ -116,10 +123,10 @@ def _failed_task(task_id="t4", context_id="c4", text="Something went wrong"):
         "id": task_id,
         "contextId": context_id,
         "status": {
-            "state": "failed",
+            "state": "TASK_STATE_FAILED",
             "message": {
-                "role": "agent",
-                "parts": [{"type": "text", "text": text}],
+                "role": "ROLE_AGENT",
+                "parts": [{"text": text}],
             },
         },
     }
@@ -351,7 +358,7 @@ class TestA2aManagerCallTool:
         )
         manager = _make_manager_with_card(monkeypatch, card)
 
-        response_data = _jsonrpc_response(_completed_task())
+        response_data = _send_response(_completed_task())
 
         class FakeAsyncResponse:
             status_code = 200
@@ -399,7 +406,7 @@ class TestA2aManagerCallTool:
         )
         manager = _make_manager_with_card(monkeypatch, card)
 
-        response_data = _jsonrpc_response(_input_required_task())
+        response_data = _send_response(_input_required_task())
 
         class FakeAsyncResponse:
             status_code = 200
@@ -448,7 +455,7 @@ class TestA2aManagerCallTool:
         )
         manager = _make_manager_with_card(monkeypatch, card)
 
-        response_data = _jsonrpc_response(_failed_task())
+        response_data = _send_response(_failed_task())
 
         class FakeAsyncResponse:
             status_code = 200
@@ -493,7 +500,7 @@ class TestA2aManagerCallTool:
             {
                 "id": "t5",
                 "contextId": "c5",
-                "status": {"state": state},
+                "status": {"state": f"TASK_STATE_{state.upper()}"},
             }
         )
 
@@ -518,7 +525,7 @@ class TestA2aManagerCallTool:
                 call_count["n"] += 1
                 if call_count["n"] == 1:
                     # First call (SendMessage) returns working
-                    return _jsonrpc_response(_working_task())
+                    return _send_response(_working_task())
                 else:
                     # Subsequent calls (GetTask) return completed
                     return _jsonrpc_response(
@@ -672,20 +679,15 @@ class TestA2aManagerCallTool:
 
 class TestA2aManagerAuthHeaders:
     def test_bearer_auth(self):
-        headers = A2aManager._auth_headers(
-            {"auth_type": "bearer", "auth_token": "sk-123"}
-        )
+        headers = A2aManager._headers({"auth_type": "bearer", "auth_token": "sk-123"})
         assert headers["Authorization"] == "Bearer sk-123"
 
     def test_api_key_auth(self):
-        headers = A2aManager._auth_headers(
-            {"auth_type": "api_key", "auth_token": "key-456"}
-        )
+        headers = A2aManager._headers({"auth_type": "api_key", "auth_token": "key-456"})
         assert headers["X-API-Key"] == "key-456"
 
     def test_no_auth(self):
-        headers = A2aManager._auth_headers({})
-        assert headers == {}
+        assert A2aManager._headers({}) == {"A2A-Version": "1.0"}
 
 
 class TestCompactToolResult:
@@ -855,13 +857,12 @@ class TestMessageResponse:
         card = _agent_card(skills=[{"id": "ask", "name": "Ask", "description": "Ask"}])
         manager = _make_manager_with_card(monkeypatch, card)
 
-        # A direct message response (no "id", no "status", has "role" and "parts")
         message_result = {
-            "role": "agent",
-            "parts": [{"type": "text", "text": "Here is your answer"}],
+            "role": "ROLE_AGENT",
+            "parts": [{"text": "Here is your answer"}],
             "contextId": "ctx-msg-1",
         }
-        response_data = _jsonrpc_response(message_result)
+        response_data = _jsonrpc_response({"message": message_result})
 
         class FakeAsyncResponse:
             status_code = 200
@@ -906,10 +907,10 @@ class TestMessageResponse:
         manager = _make_manager_with_card(monkeypatch, card)
 
         message_result = {
-            "role": "agent",
-            "parts": [{"type": "text", "text": "Simple reply"}],
+            "role": "ROLE_AGENT",
+            "parts": [{"text": "Simple reply"}],
         }
-        response_data = _jsonrpc_response(message_result)
+        response_data = _jsonrpc_response({"message": message_result})
 
         class FakeAsyncResponse:
             status_code = 200
@@ -957,9 +958,9 @@ class TestMessageResponse:
         task_result = {
             "id": "",
             "contextId": "c-no-id",
-            "status": {"state": "working"},
+            "status": {"state": "TASK_STATE_WORKING"},
         }
-        response_data = _jsonrpc_response(task_result)
+        response_data = _send_response(task_result)
 
         class FakeAsyncResponse:
             status_code = 200
@@ -1006,10 +1007,10 @@ class TestMessageResponse:
         task_result = {
             "id": "",
             "contextId": "c-no-id",
-            "status": {"state": "completed"},
-            "artifacts": [{"parts": [{"type": "text", "text": "done"}]}],
+            "status": {"state": "TASK_STATE_COMPLETED"},
+            "artifacts": [{"parts": [{"text": "done"}]}],
         }
-        response_data = _jsonrpc_response(task_result)
+        response_data = _send_response(task_result)
 
         class FakeAsyncResponse:
             status_code = 200
@@ -1209,4 +1210,163 @@ class TestToolCollision:
         assert "collision" in errors[0][1]
         assert manager.list_tools() == []
 
+        manager.close()
+
+
+@pytest.mark.parametrize(
+    "card_url, endpoint",
+    [
+        ("http://example.com/a2a", "https://example.com/a2a"),
+        ("https://example.com/a?b=http://x", "https://example.com/a?b=http://x"),
+        ("http://other.example/a2a", "http://other.example/a2a"),
+        ("http://example.com:8080/", "http://example.com:8080/"),
+    ],
+)
+def test_card_cannot_downgrade_the_configured_https(monkeypatch, card_url, endpoint):
+    card = _agent_card()
+    card["supportedInterfaces"][0]["url"] = card_url
+    manager = _make_manager_with_card(monkeypatch, card)
+    try:
+        assert manager._agent_cards["test-agent"].url == endpoint
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize(
+    "interfaces",
+    [
+        [],
+        [{"url": "x:443", "protocolBinding": "GRPC", "protocolVersion": "1.0"}],
+        [{"url": "https://x", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"}],
+    ],
+)
+def test_agent_without_a_usable_interface_is_skipped(monkeypatch, interfaces):
+    manager = _make_manager_with_card(
+        monkeypatch, _agent_card() | {"supportedInterfaces": interfaces}
+    )
+    try:
+        assert manager.list_tools() == []
+    finally:
+        manager.close()
+
+
+def _call_with_replies(monkeypatch, card, *replies):
+    """Call the agent once per ``(HTTP status, body)`` reply, or until it's disabled.
+
+    Returns what the model sees, and the requests that were sent.
+    """
+    import httpx2
+
+    import swival.a2a_client
+
+    pending = list(replies)
+    sent = []
+
+    def handle(request):
+        sent.append(request)
+        status, body = pending.pop(0)
+        kind = "text" if isinstance(body, str) else "json"
+        return httpx2.Response(status, **{kind: body})
+
+    manager = _make_manager_with_card(monkeypatch, card)
+    real_client = httpx2.AsyncClient
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx2.MockTransport(handle), **kw),
+    )
+    monkeypatch.setattr(swival.a2a_client, "_POLL_INITIAL_DELAY", 0.01)
+    results = []
+    try:
+        while pending and not manager._degraded:
+            results.append(manager.call_tool("a2a__test-agent__ask", {"message": "hi"}))
+    finally:
+        manager.close()
+    return results, sent
+
+
+def _error(code, message):
+    return {"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}}
+
+
+@pytest.mark.parametrize(
+    "status, error, expected",
+    [
+        (200, _error(-32001, "Task not found: x"), "Task not found"),
+        (413, _error(-32600, "Too big"), "Too big"),
+        (429, _error(-32003, "Rate limit exceeded"), "429"),
+    ],
+)
+def test_rejected_request_does_not_disable_the_agent(
+    monkeypatch, status, error, expected
+):
+    done = (200, _send_response(_completed_task()))
+    results, _ = _call_with_replies(monkeypatch, _agent_card(), (status, error), done)
+    (text, is_error), after = results
+    assert is_error
+    assert text.startswith("error:") and expected in text
+    assert after == ("[contextId=c1]\nDone!", False)
+
+
+@pytest.mark.parametrize("reply", [(200, "<html>"), (502, "bad gateway")])
+def test_broken_agent_is_disabled(monkeypatch, reply):
+    results, _ = _call_with_replies(monkeypatch, _agent_card(), reply, reply)
+    [(_, is_error)] = results
+    assert is_error
+
+
+def test_requests_follow_the_protocol(monkeypatch):
+    url = "https://example.com/rpc/"
+    card = _agent_card()
+    card["supportedInterfaces"][0] |= {"url": url, "tenant": "acme"}
+    [(text, is_error)], sent = _call_with_replies(
+        monkeypatch,
+        card,
+        (200, _send_response(_working_task())),
+        (200, _jsonrpc_response(_completed_task(task_id="t3"))),
+    )
+    assert not is_error, text
+    assert [str(r.url) for r in sent] == [url] * 2
+    assert all(r.headers["A2A-Version"] == "1.0" for r in sent)
+    send, poll = (json.loads(r.content)["params"] for r in sent)
+    assert send["tenant"] == poll["tenant"] == "acme"
+    assert send["configuration"]["historyLength"] == 0
+    assert poll["id"] == "t3"
+    message = send["message"]
+    assert message.pop("messageId")
+    assert message == {"role": "ROLE_USER", "parts": [{"text": "hi"}]}
+
+
+@pytest.mark.parametrize(
+    "result, reason",
+    [
+        ({"id": "t1", "status": {"state": "completed"}}, "isn't valid A2A 1.0"),
+        ({"task": {"id": "t", "status": {"state": "completed"}}}, "unknown state"),
+        ({"task": {"id": "t", "status": {}}}, "unknown state"),
+        ({"message": {"parts": ["hi"]}}, "isn't an object"),
+        (
+            {"task": {"id": None, "status": {"state": "TASK_STATE_INPUT_REQUIRED"}}},
+            "didn't give a task ID",
+        ),
+    ],
+)
+def test_invalid_reply_is_reported(monkeypatch, result, reason):
+    reply = (200, _jsonrpc_response(result))
+    [(text, is_error)], _ = _call_with_replies(monkeypatch, _agent_card(), reply)
+    assert is_error
+    assert reason in text
+
+
+def test_exact_protocol_version_is_preferred(monkeypatch):
+    card = _agent_card()
+    newer = {
+        "url": "https://example.com/v1.1",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.1",
+    }
+    card["supportedInterfaces"].insert(0, newer)
+    manager = _make_manager_with_card(monkeypatch, card)
+    try:
+        assert manager._agent_cards["test-agent"].url == "https://example.com"
+    finally:
         manager.close()

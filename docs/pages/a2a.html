@@ -101,7 +101,7 @@
         </aside>
         <article class="docs-content">
             <h1 id="a2a">A2A</h1>
-<p>Swival supports the <a href="https://google.github.io/A2A/">Agent-to-Agent (A2A) protocol</a> v1.0, both as a client that talks to remote agents, and as a server that exposes a Session for other agents to call.</p>
+<p>Swival supports the <a href="https://a2a-protocol.org/">Agent-to-Agent (A2A) protocol</a> v1.0, both as a client that talks to remote agents, and as a server that exposes a Session for other agents to call.</p>
 <h2 id="using-swival-as-an-a2a-client">Using Swival As An A2A Client</h2>
 <p>When A2A agents are configured, Swival fetches their Agent Cards at startup, discovers their skills, and exposes each skill as a tool in the agent loop.</p>
 <p>Unlike MCP tools, which have custom parameter schemas defined by the server, A2A skills always use the same generic shape: a <code>message</code> string (required), plus optional <code>context_id</code> and <code>task_id</code> for multi-turn conversations. The model talks to remote agents in natural language.</p>
@@ -174,6 +174,8 @@ auth_token = &quot;key-...&quot;
 <p><code>--no-a2a</code> disables A2A agent connections entirely, even if agents are configured.</p>
 <h3 id="agent-card-discovery">Agent Card Discovery</h3>
 <p>At startup, Swival fetches each agent's Agent Card from <code>&lt;url&gt;/.well-known/agent-card.json</code> (or a custom <code>card_url</code> if configured). The card declares the agent's name, description, skills, and endpoint URL.</p>
+<p>Swival needs an agent that offers JSON-RPC with A2A 1.x.</p>
+<p>Agents that only offer gRPC, HTTP+JSON, or the older 0.3 protocol are skipped with an error message.</p>
 <p>If the card declares skills, each skill becomes a separate tool. If no skills are declared, Swival creates a single generic <code>ask</code> tool for that agent.</p>
 <h3 id="multi-turn-conversations">Multi-Turn Conversations</h3>
 <p>A2A supports multi-turn conversations through <code>contextId</code>. When an agent returns a result, the response includes a <code>contextId</code> that groups related interactions. To continue the conversation, the model passes that <code>contextId</code> back in the next call.</p>
@@ -205,9 +207,11 @@ result = session.run(&quot;Ask the research agent to summarize recent papers on 
     result = session.run(&quot;task&quot;)
 </code></pre>
 <h3 id="protocol-details">Protocol Details</h3>
-<p>Swival implements the A2A v1.0 JSON-RPC binding. It sends <code>SendMessage</code> requests with <code>returnImmediately=false</code> (blocking mode) as the primary path. If the server returns a non-terminal task instead of blocking, Swival falls back to polling with <code>GetTask</code> using exponential backoff.</p>
-<p>Responses can be either Task-shaped (with <code>id</code>, <code>status</code>, and optional <code>artifacts</code>) or Message-shaped (with <code>role</code> and <code>parts</code>). Swival handles both.</p>
-<p>Task states are categorized as:</p>
+<p>Swival implements the A2A v1.0 JSON-RPC binding, and works with agents and clients made with the official SDK.</p>
+<p>It sends <code>SendMessage</code> requests with <code>returnImmediately=false</code> (blocking mode) as the primary path. If the server returns a non-terminal task instead of blocking, Swival falls back to polling with <code>GetTask</code> using exponential backoff.</p>
+<p>An agent can answer with a task or with a direct message, and Swival handles both.</p>
+<p>The model gets text as it is, structured data as JSON, and files as a link or a name.</p>
+<p>Task states can be:</p>
 <ul>
 <li>Terminal: <code>completed</code>, <code>failed</code>, <code>canceled</code>, <code>rejected</code></li>
 <li>Interrupted: <code>input-required</code>, <code>auth-required</code></li>
@@ -226,27 +230,36 @@ result = session.run(&quot;Ask the research agent to summarize recent papers on 
 <p>All other flags (<code>--provider</code>, <code>--model</code>, <code>--files</code>, <code>--commands</code>, <code>--yolo</code>, <code>--mcp-config</code>, etc.) configure the underlying Session that handles incoming tasks.</p>
 <h3 id="how-it-works">How It Works</h3>
 <p>Each incoming <code>SendMessage</code> request is routed to a Session instance keyed by <code>contextId</code>. If no <code>contextId</code> is provided, the server generates one. The server uses <code>Session.ask()</code> for each message, preserving conversation state across calls within the same context.</p>
-<p>Sessions are cleaned up after a configurable TTL (default: 1 hour). If the session limit is reached (default: 100), the least-recently-used session is evicted. Per-context locks ensure sequential processing of messages within the same context.</p>
-<p>The server supports five JSON-RPC methods:</p>
+<p>Sessions are cleaned up after a configurable TTL (default: 1 hour). If the session limit is reached (default: 100), the least-recently-used session is evicted.</p>
+<p>Messages in the same context are processed one after the other. A task that waits for its turn is <code>submitted</code>.</p>
+<p>The server supports six JSON-RPC methods:</p>
 <ul>
-<li><strong>SendMessage</strong>: sends a message to a session and returns the task result (blocking)</li>
+<li><strong>SendMessage</strong>: sends a message to a session and returns the task result. It waits until the task is done, unless the client sets <code>returnImmediately</code></li>
 <li><strong>SendStreamingMessage</strong>: sends a message and returns results as a Server-Sent Events (SSE) stream with real-time status updates, tool lifecycle events, and incremental text delivery</li>
+<li><strong>SubscribeToTask</strong>: follows a task that is already running, for example after a lost connection</li>
 <li><strong>GetTask</strong>: retrieves the current state of a task by ID</li>
-<li><strong>ListTasks</strong>: lists tasks, optionally filtered by <code>contextId</code></li>
-<li><strong>CancelTask</strong>: signals a running task to stop; the agent loop checks the cancellation flag between tool calls and at the start of each turn</li>
+<li><strong>ListTasks</strong>: lists tasks page by page, starting with the latest. Clients can filter them by <code>contextId</code>, <code>status</code> or <code>statusTimestampAfter</code>, and get the answers with <code>includeArtifacts</code></li>
+<li><strong>CancelTask</strong>: cancels a task right away. The agent stops before its next tool call or turn</li>
 </ul>
+<p>Every request needs an <code>A2A-Version: 1.0</code> header. Without it, the request is refused.</p>
+<p>Messages can only contain text. Push notifications and extended Agent Cards are not supported.</p>
 <p>Task outcomes map from Session results: a successful <code>ask()</code> produces a <code>completed</code> task, an exhausted run with no answer produces <code>input-required</code> (needs more information), an exhausted run with a partial answer or an exception produces <code>failed</code>, and a cancelled task produces <code>canceled</code>.</p>
+<p>The answer is in the artifacts of the task. The status message only says why a task failed or needs more input.</p>
+<p>To continue a conversation, send its <code>contextId</code> without a <code>taskId</code>. This starts a new task in the same session.</p>
+<p>Only an <code>input-required</code> task can be resumed with its <code>taskId</code>.</p>
 <h3 id="trust-model">Trust Model</h3>
 <p>The server exposes a single agent: one provider, one model, and one working directory. It is single-tenant by design. There is no per-caller identity, so the optional <code>--serve-auth-token</code> is the entire authority boundary, and every client that can reach the server is treated as the same trusted principal.</p>
 <p><code>contextId</code> and <code>taskId</code> are conversation and task handles, not access credentials. Any client holding one can resume, inspect, or cancel the corresponding work, which is exactly what makes multi-turn conversations possible. When a client does not supply its own, the server generates unguessable UUIDs, so possessing one means it was handed to you.</p>
 <p>Per-context scratch directories keep concurrent conversations from clobbering each other's temp files. They are not a security boundary: every context shares the same base directory, so treat the whole server as one workspace at one trust level. To serve mutually distrusting users, run a separate server per user, each with its own base directory and token.</p>
 <h3 id="streaming">Streaming</h3>
-<p>When a client sends <code>SendStreamingMessage</code>, the server returns an SSE stream instead of a single JSON-RPC response. The stream emits:</p>
+<p>When a client sends <code>SendStreamingMessage</code>, the server returns an SSE stream of JSON-RPC responses. The first one is the <code>task</code>, and the next ones are:</p>
 <ul>
-<li><strong>TaskStatusUpdateEvent</strong>: state transitions (<code>working</code>, <code>completed</code>, <code>input-required</code>, <code>failed</code>, <code>canceled</code>), heartbeats (every 15 seconds during idle periods), and tool lifecycle metadata (<code>tool_start</code>, <code>tool_finish</code>, <code>tool_error</code>)</li>
-<li><strong>TaskArtifactUpdateEvent</strong>: incremental text chunks as the agent produces output, plus the final answer artifact</li>
+<li><strong>statusUpdate</strong>: state transitions (<code>submitted</code>, <code>working</code>, <code>completed</code>, <code>input-required</code>, <code>failed</code>, <code>canceled</code>), heartbeats (every 15 seconds during idle periods), and tool lifecycle metadata (<code>tool_start</code>, <code>tool_finish</code>, <code>tool_error</code>)</li>
+<li><strong>artifactUpdate</strong>: the answer. An update with the same <code>artifactId</code> replaces the previous one</li>
 </ul>
-<p>Heartbeat events include an <code>idle</code> field showing how long since the last real event, so clients can distinguish silence from a dead connection. If the client disconnects while the agent is still running, the server signals cancellation and waits for the agent thread to finish before releasing resources.</p>
+<p>Heartbeat events include an <code>idle</code> field showing how long since the last real event, so clients can distinguish silence from a dead connection.</p>
+<p>If a client disconnects, the task keeps running. The client can follow it again with <code>SubscribeToTask</code>, get the result later with <code>GetTask</code>, or stop it with <code>CancelTask</code>.</p>
+<p>Several clients can follow the same task.</p>
 <h3 id="rate-limiting-and-concurrency">Rate Limiting and Concurrency</h3>
 <p>The server applies per-client rate limiting (default: 60 requests per minute) and a global concurrency limit on message-processing methods (default: 10 concurrent requests). Requests that exceed either limit receive a 429 response. Request bodies are also size-limited (default: 1 MB).</p>
 <p>Sessions with in-flight work are protected from both LRU eviction and TTL expiry. If the session limit is reached and all existing sessions are actively processing, new requests receive an error rather than evicting an active session.</p>

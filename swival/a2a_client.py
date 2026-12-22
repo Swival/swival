@@ -11,13 +11,21 @@ import concurrent.futures
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from .a2a_types import (
+    A2A_VERSION,
     AGENT_CARD_PATH,
     METHOD_GET_TASK,
     METHOD_SEND_MESSAGE,
+    STATE_AUTH_REQUIRED,
+    STATE_COMPLETED,
+    STATE_INPUT_REQUIRED,
+    TERMINAL_STATES,
+    VERSION_HEADER,
     AgentCard,
     AgentSkill,
+    JsonRpcError,
     Message,
     SendMessageConfiguration,
     Task,
@@ -26,6 +34,7 @@ from .a2a_types import (
     jsonrpc_request,
     parse_jsonrpc_response,
     sanitize_skill_id,
+    state_label,
 )
 from .report import ConfigError
 
@@ -186,7 +195,19 @@ class A2aManager:
                 f"error: A2A agent {agent_name!r} timed out ({type(e).__name__})",
                 True,
             )
+        except JsonRpcError as e:
+            # The agent works, it just didn't like this request.
+            return (
+                f"error: A2A agent {agent_name!r} rejected the request: {e}",
+                True,
+            )
         except Exception as e:
+            if isinstance(e, httpx2.HTTPStatusError) and e.response.status_code == 429:
+                return (
+                    f"error: A2A agent {agent_name!r} is receiving too many requests "
+                    "(HTTP 429). Wait a bit, then try again.",
+                    True,
+                )
             self._degraded.add(agent_name)
             return (f"error: A2A agent {agent_name!r} failed: {e}", True)
 
@@ -243,7 +264,7 @@ class A2aManager:
 
         base_url = config["url"].rstrip("/")
         card_url = config.get("card_url") or (base_url + AGENT_CARD_PATH)
-        headers = self._auth_headers(config)
+        headers = self._headers(config)
 
         try:
             with httpx2.Client(timeout=15, headers=headers) as client:
@@ -255,7 +276,17 @@ class A2aManager:
 
         card = AgentCard.from_wire(data)
         if not card.url:
-            card.url = base_url
+            raise ConfigError(
+                f"The Agent Card at {card_url} doesn't offer A2A {A2A_VERSION} over "
+                "JSON-RPC, the only interface Swival can use."
+            )
+        if (
+            card.url.startswith("http://")
+            and base_url.startswith("https://")
+            and urlsplit(card.url).netloc == urlsplit(base_url).netloc
+        ):
+            # A server behind an HTTPS proxy may not know about it, but we must not send our token in plain text.
+            card.url = card.url.replace("http://", "https://", 1)
         self._agent_cards[name] = card
 
         # Build tool schemas from skills
@@ -293,8 +324,7 @@ class A2aManager:
 
         # Build A2A Message
         msg = Message(
-            role="user",
-            parts=[{"type": "text", "text": message_text}],
+            parts=[{"text": message_text}],
             context_id=context_id,
             task_id=task_id,
         )
@@ -306,25 +336,25 @@ class A2aManager:
             "configuration": send_config.to_wire(),
         }
 
-        request = jsonrpc_request(METHOD_SEND_MESSAGE, params)
-        endpoint = card.url.rstrip("/")
-        headers = self._auth_headers(config)
-        headers["Content-Type"] = "application/json"
+        request = _request(card, METHOD_SEND_MESSAGE, params)
+        headers = self._headers(config)
         timeout = config.get("timeout", _DEFAULT_TIMEOUT)
 
         async with httpx2.AsyncClient(timeout=timeout, headers=headers) as client:
-            resp = await client.post(endpoint, json=request)
-            resp.raise_for_status()
-            data = resp.json()
+            resp = await client.post(card.url, json=request)
+            data = _json_reply(resp)
 
         result = parse_jsonrpc_response(data)
 
-        # A2A responses can be either a Task or a direct Message.
-        # Tasks have "id" and "status"; Messages have "role" and "parts".
-        if _is_message_response(result):
-            return self._format_message_result(result, context_id)
+        if "message" in result:
+            return self._format_message_result(result["message"], context_id)
+        if "task" not in result:
+            raise ValueError(
+                "its reply has neither a task nor a message, so it isn't valid "
+                f"A2A {A2A_VERSION}"
+            )
 
-        task = Task.from_wire(result)
+        task = Task.from_wire(result["task"])
 
         # If the task is terminal or interrupted, return immediately
         if task.is_terminal or task.is_interrupted:
@@ -337,7 +367,7 @@ class A2aManager:
             text = extract_task_text(task)
             return (
                 f"error: A2A agent {agent_name!r} returned a non-terminal "
-                f"task without an ID (state={task.state!r}): {text}",
+                f"task without an ID (state={state_label(task.state)!r}): {text}",
                 True,
             )
 
@@ -355,9 +385,7 @@ class A2aManager:
         import httpx2
 
         card = self._agent_cards[agent_name]
-        endpoint = card.url.rstrip("/")
-        headers = self._auth_headers(config)
-        headers["Content-Type"] = "application/json"
+        headers = self._headers(config)
 
         delay = _POLL_INITIAL_DELAY
         deadline = time.monotonic() + timeout
@@ -368,10 +396,11 @@ class A2aManager:
             while time.monotonic() < deadline:
                 await asyncio.sleep(delay)
 
-                request = jsonrpc_request(METHOD_GET_TASK, {"id": task_id})
-                resp = await client.post(endpoint, json=request)
-                resp.raise_for_status()
-                data = resp.json()
+                request = _request(
+                    card, METHOD_GET_TASK, {"id": task_id, "historyLength": 0}
+                )
+                resp = await client.post(card.url, json=request)
+                data = _json_reply(resp)
 
                 result = parse_jsonrpc_response(data)
                 task = Task.from_wire(result)
@@ -388,12 +417,7 @@ class A2aManager:
         msg_data: dict, context_id: str | None
     ) -> tuple[str, bool]:
         """Format a direct Message response as (text, is_error)."""
-        msg = Message(
-            role=msg_data.get("role", "agent"),
-            parts=msg_data.get("parts", []),
-            context_id=msg_data.get("contextId"),
-            task_id=msg_data.get("taskId"),
-        )
+        msg = Message.from_wire(msg_data)
         text = extract_text_from_parts(msg.parts)
         if not text:
             text = "(empty response)"
@@ -407,14 +431,16 @@ class A2aManager:
         text = extract_task_text(task)
         state = task.state
 
-        if state in ("failed", "canceled", "rejected"):
-            return (f"error: [{state}] {text}", True)
+        if state in TERMINAL_STATES - {STATE_COMPLETED}:
+            return (f"error: [{state_label(state)}] {text}", True)
 
-        if state == "input-required":
+        if state == STATE_INPUT_REQUIRED:
+            if not task.id or not isinstance(task.id, str):
+                raise ValueError("it asks for input but didn't give a task ID")
             header = f"[input-required] contextId={task.context_id} taskId={task.id}"
             return (f"{header}\n{text}", False)
 
-        if state == "auth-required":
+        if state == STATE_AUTH_REQUIRED:
             return (f"error: [auth-required] {text}", True)
 
         # Completed tasks are the only successful terminal outcome.
@@ -423,9 +449,9 @@ class A2aManager:
         return (text, False)
 
     @staticmethod
-    def _auth_headers(config: dict) -> dict[str, str]:
-        """Build auth headers from config."""
-        headers: dict[str, str] = {}
+    def _headers(config: dict) -> dict[str, str]:
+        """Build the headers that every request needs."""
+        headers = {VERSION_HEADER: A2A_VERSION}
         auth_type = config.get("auth_type", "").lower()
         auth_token = config.get("auth_token", "")
         if auth_type == "bearer" and auth_token:
@@ -476,12 +502,29 @@ class A2aManager:
         self._tool_map = tool_map
 
 
-def _is_message_response(data: dict) -> bool:
-    """Detect whether a JSON-RPC result is a Message rather than a Task.
+def _json_reply(resp) -> dict:
+    """Return the JSON body of a reply.
 
-    Tasks have "id" and "status" fields; Messages have "role" and "parts".
+    Some agents send their JSON-RPC errors with an HTTP error status.
     """
-    return "role" in data and "parts" in data and "status" not in data
+    import httpx2
+
+    try:
+        resp.raise_for_status()
+    except httpx2.HTTPStatusError:
+        try:
+            known = isinstance(resp.json()["error"]["code"], int)
+        except (ValueError, KeyError, TypeError):
+            known = False
+        if not known or resp.status_code == 429:
+            raise
+    return resp.json()
+
+
+def _request(card: AgentCard, method: str, params: dict) -> dict:
+    if card.tenant:
+        params = {"tenant": card.tenant, **params}
+    return jsonrpc_request(method, params)
 
 
 def _skill_to_tool(agent_name: str, skill: AgentSkill) -> dict:

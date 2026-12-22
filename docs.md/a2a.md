@@ -1,6 +1,6 @@
 # A2A
 
-Swival supports the [Agent-to-Agent (A2A) protocol](https://google.github.io/A2A/) v1.0, both as a client that talks to remote agents, and as a server that exposes a Session for other agents to call.
+Swival supports the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/) v1.0, both as a client that talks to remote agents, and as a server that exposes a Session for other agents to call.
 
 ## Using Swival As An A2A Client
 
@@ -69,6 +69,10 @@ The file uses the same `[a2a_servers.*]` format as `swival.toml`. When both `--a
 
 At startup, Swival fetches each agent's Agent Card from `<url>/.well-known/agent-card.json` (or a custom `card_url` if configured). The card declares the agent's name, description, skills, and endpoint URL.
 
+Swival needs an agent that offers JSON-RPC with A2A 1.x.
+
+Agents that only offer gRPC, HTTP+JSON, or the older 0.3 protocol are skipped with an error message.
+
 If the card declares skills, each skill becomes a separate tool. If no skills are declared, Swival creates a single generic `ask` tool for that agent.
 
 ### Multi-Turn Conversations
@@ -119,11 +123,15 @@ with Session(a2a_servers={"agent": {"url": "https://..."}}) as session:
 
 ### Protocol Details
 
-Swival implements the A2A v1.0 JSON-RPC binding. It sends `SendMessage` requests with `returnImmediately=false` (blocking mode) as the primary path. If the server returns a non-terminal task instead of blocking, Swival falls back to polling with `GetTask` using exponential backoff.
+Swival implements the A2A v1.0 JSON-RPC binding, and works with agents and clients made with the official SDK.
 
-Responses can be either Task-shaped (with `id`, `status`, and optional `artifacts`) or Message-shaped (with `role` and `parts`). Swival handles both.
+It sends `SendMessage` requests with `returnImmediately=false` (blocking mode) as the primary path. If the server returns a non-terminal task instead of blocking, Swival falls back to polling with `GetTask` using exponential backoff.
 
-Task states are categorized as:
+An agent can answer with a task or with a direct message, and Swival handles both.
+
+The model gets text as it is, structured data as JSON, and files as a link or a name.
+
+Task states can be:
 
 - Terminal: `completed`, `failed`, `canceled`, `rejected`
 - Interrupted: `input-required`, `auth-required`
@@ -156,17 +164,30 @@ All other flags (`--provider`, `--model`, `--files`, `--commands`, `--yolo`, `--
 
 Each incoming `SendMessage` request is routed to a Session instance keyed by `contextId`. If no `contextId` is provided, the server generates one. The server uses `Session.ask()` for each message, preserving conversation state across calls within the same context.
 
-Sessions are cleaned up after a configurable TTL (default: 1 hour). If the session limit is reached (default: 100), the least-recently-used session is evicted. Per-context locks ensure sequential processing of messages within the same context.
+Sessions are cleaned up after a configurable TTL (default: 1 hour). If the session limit is reached (default: 100), the least-recently-used session is evicted.
 
-The server supports five JSON-RPC methods:
+Messages in the same context are processed one after the other. A task that waits for its turn is `submitted`.
 
-- **SendMessage**: sends a message to a session and returns the task result (blocking)
+The server supports six JSON-RPC methods:
+
+- **SendMessage**: sends a message to a session and returns the task result. It waits until the task is done, unless the client sets `returnImmediately`
 - **SendStreamingMessage**: sends a message and returns results as a Server-Sent Events (SSE) stream with real-time status updates, tool lifecycle events, and incremental text delivery
+- **SubscribeToTask**: follows a task that is already running, for example after a lost connection
 - **GetTask**: retrieves the current state of a task by ID
-- **ListTasks**: lists tasks, optionally filtered by `contextId`
-- **CancelTask**: signals a running task to stop; the agent loop checks the cancellation flag between tool calls and at the start of each turn
+- **ListTasks**: lists tasks page by page, starting with the latest. Clients can filter them by `contextId`, `status` or `statusTimestampAfter`, and get the answers with `includeArtifacts`
+- **CancelTask**: cancels a task right away. The agent stops before its next tool call or turn
+
+Every request needs an `A2A-Version: 1.0` header. Without it, the request is refused.
+
+Messages can only contain text. Push notifications and extended Agent Cards are not supported.
 
 Task outcomes map from Session results: a successful `ask()` produces a `completed` task, an exhausted run with no answer produces `input-required` (needs more information), an exhausted run with a partial answer or an exception produces `failed`, and a cancelled task produces `canceled`.
+
+The answer is in the artifacts of the task. The status message only says why a task failed or needs more input.
+
+To continue a conversation, send its `contextId` without a `taskId`. This starts a new task in the same session.
+
+Only an `input-required` task can be resumed with its `taskId`.
 
 ### Trust Model
 
@@ -178,12 +199,16 @@ Per-context scratch directories keep concurrent conversations from clobbering ea
 
 ### Streaming
 
-When a client sends `SendStreamingMessage`, the server returns an SSE stream instead of a single JSON-RPC response. The stream emits:
+When a client sends `SendStreamingMessage`, the server returns an SSE stream of JSON-RPC responses. The first one is the `task`, and the next ones are:
 
-- **TaskStatusUpdateEvent**: state transitions (`working`, `completed`, `input-required`, `failed`, `canceled`), heartbeats (every 15 seconds during idle periods), and tool lifecycle metadata (`tool_start`, `tool_finish`, `tool_error`)
-- **TaskArtifactUpdateEvent**: incremental text chunks as the agent produces output, plus the final answer artifact
+- **statusUpdate**: state transitions (`submitted`, `working`, `completed`, `input-required`, `failed`, `canceled`), heartbeats (every 15 seconds during idle periods), and tool lifecycle metadata (`tool_start`, `tool_finish`, `tool_error`)
+- **artifactUpdate**: the answer. An update with the same `artifactId` replaces the previous one
 
-Heartbeat events include an `idle` field showing how long since the last real event, so clients can distinguish silence from a dead connection. If the client disconnects while the agent is still running, the server signals cancellation and waits for the agent thread to finish before releasing resources.
+Heartbeat events include an `idle` field showing how long since the last real event, so clients can distinguish silence from a dead connection.
+
+If a client disconnects, the task keeps running. The client can follow it again with `SubscribeToTask`, get the result later with `GetTask`, or stop it with `CancelTask`.
+
+Several clients can follow the same task.
 
 ### Rate Limiting and Concurrency
 

@@ -1,9 +1,11 @@
 """Tests for swival.a2a_server: A2aServer, A2aTask, build_agent_card."""
 
+import asyncio
 import json
 import threading
 import time
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,6 +14,7 @@ from swival.a2a_server import (
     TASK_NOT_FOUND,
     A2aServer,
     A2aTask,
+    _TaskRun,
     build_agent_card,
 )
 from swival.session import Result
@@ -27,9 +30,29 @@ def _jsonrpc(method, params, req_id=1):
     return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
 
 
+def _client(server):
+    from starlette.testclient import TestClient
+
+    return TestClient(server.app, headers={"A2A-Version": "1.0"})
+
+
+def _message(text, **fields):
+    return {
+        "messageId": "m1",
+        "role": "ROLE_USER",
+        "parts": [{"text": text}],
+        **fields,
+    }
+
+
+def _task_of(response):
+    """The task in the reply to SendMessage."""
+    return response.json()["result"]["task"]
+
+
 def _send_message(client, message, context_id=None, task_id=None):
     """Send a SendMessage JSON-RPC request."""
-    msg = {"role": "user", "parts": [{"type": "text", "text": message}]}
+    msg = _message(message)
     if context_id:
         msg["contextId"] = context_id
     if task_id:
@@ -96,8 +119,7 @@ def _server_execution_state(server):
                 task.status,
                 json.dumps(task.messages, sort_keys=True),
                 json.dumps(task.artifacts, sort_keys=True),
-                task.created_at,
-                task.updated_at,
+                task.status_ms,
                 id(task.cancel_flag),
                 task.cancel_flag.is_set(),
             )
@@ -107,7 +129,6 @@ def _server_execution_state(server):
             context_id: tuple(task_ids)
             for context_id, task_ids in server._context_tasks.items()
         },
-        "active_contexts": set(server._active_contexts),
     }
 
 
@@ -143,9 +164,8 @@ def server(_patch_session):
 @pytest.fixture()
 def client(server):
     """Starlette TestClient wrapping the server's ASGI app."""
-    from starlette.testclient import TestClient
 
-    return TestClient(server.app)
+    return _client(server)
 
 
 # ---------------------------------------------------------------------------
@@ -154,48 +174,16 @@ def client(server):
 
 
 class TestSendMessageSingleShot:
-    def test_creates_task_and_returns_completed(self, client):
-        resp = _send_message(client, "Hello")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert "result" in body
-        task = body["result"]
-        assert task["status"]["state"] == "completed"
-        assert task["id"]
-        assert task["contextId"]
-
-    def test_response_contains_agent_text(self, client):
-        resp = _send_message(client, "Hello")
-        task = resp.json()["result"]
-        # The answer should appear somewhere in artifacts or status message
-        texts = []
-        for artifact in task.get("artifacts", []):
-            for part in artifact.get("parts", []):
-                if part.get("type") == "text":
-                    texts.append(part["text"])
-        status_msg = task.get("status", {}).get("message", {})
-        for part in status_msg.get("parts", []):
-            if part.get("type") == "text":
-                texts.append(part["text"])
-        combined = " ".join(texts)
-        assert "answer to: Hello" in combined
-
-    def test_jsonrpc_id_echoed(self, client):
-        resp = client.post(
-            "/",
-            json=_jsonrpc(
-                "SendMessage",
-                {
-                    "message": {
-                        "role": "user",
-                        "parts": [{"type": "text", "text": "hi"}],
-                    },
-                },
-                req_id=42,
-            ),
-        )
-        body = resp.json()
-        assert body.get("id") == 42
+    def test_answer_is_an_artifact(self, client):
+        request = _jsonrpc("SendMessage", {"message": _message("Hello")}, req_id=42)
+        resp = client.post("/", json=request)
+        assert resp.json()["id"] == 42
+        task = _task_of(resp)
+        assert task["id"] and task["contextId"]
+        assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert "message" not in task["status"]
+        [artifact] = task["artifacts"]
+        assert artifact["parts"] == [{"text": "answer to: Hello"}]
 
 
 # ---------------------------------------------------------------------------
@@ -213,8 +201,8 @@ class TestMultiTurn:
         assert resp2.status_code == 200
 
         # Both tasks should share the same contextId
-        t1 = resp1.json()["result"]
-        t2 = resp2.json()["result"]
+        t1 = _task_of(resp1)
+        t2 = _task_of(resp2)
         assert t1["contextId"] == ctx
         assert t2["contextId"] == ctx
         # But they get distinct task IDs
@@ -223,8 +211,8 @@ class TestMultiTurn:
     def test_different_context_gets_different_session(self, server, client):
         resp1 = _send_message(client, "Question A", context_id="ctx-a")
         resp2 = _send_message(client, "Question B", context_id="ctx-b")
-        t1 = resp1.json()["result"]
-        t2 = resp2.json()["result"]
+        t1 = _task_of(resp1)
+        t2 = _task_of(resp2)
         assert t1["contextId"] == "ctx-a"
         assert t2["contextId"] == "ctx-b"
 
@@ -235,34 +223,52 @@ class TestMultiTurn:
 
 
 class TestInputRequired:
-    def test_input_required_task_is_non_terminal(self, monkeypatch, client, server):
+    @pytest.mark.parametrize("streaming", [False, True])
+    def test_answer_resumes_the_task(self, monkeypatch, client, server, streaming):
         from swival import session as session_mod
 
-        call_count = [0]
+        results = [_make_input_required_result(), _make_result("resumed answer")]
+        monkeypatch.setattr(session_mod.Session, "ask", lambda *_: results.pop(0))
 
-        def mock_ask(self, q):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return _make_input_required_result()
-            return _make_result("resumed answer")
+        task = _task_of(_send_message(client, "Start task", context_id="ctx"))
+        assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
 
-        monkeypatch.setattr(session_mod.Session, "ask", mock_ask)
+        if streaming:
+            resp = _send_streaming_message(client, "More info", task_id=task["id"])
+            events = _parse_sse_events(resp.text)
+            assert events[0][1]["id"] == task["id"]
+            assert all(e["taskId"] == task["id"] for _, e in events[1:])
+            status = events[-1][1]["status"]
+        else:
+            resumed = _task_of(_send_message(client, "More info", task_id=task["id"]))
+            assert (resumed["id"], resumed["contextId"]) == (task["id"], "ctx")
+            texts = [m["parts"][0]["text"] for m in resumed["history"]]
+            assert texts[0] == "Start task" and texts[2] == "More info"
+            assert "ran out of turns" in texts[1]
+            status = resumed["status"]
+        assert status["state"] == "TASK_STATE_COMPLETED"
+        assert "message" not in status
+        assert not results
+        assert server._context_tasks == {"ctx": [task["id"]]}
 
-        ctx = str(uuid.uuid4())
-        resp1 = _send_message(client, "Start task", context_id=ctx)
-        t1 = resp1.json()["result"]
-        assert t1["status"]["state"] == "input-required"
-        task_id = t1["id"]
+    def test_partial_answer_is_a_failure(self, monkeypatch, client):
+        from swival import session as session_mod
 
-        # Follow-up with taskId resumes
-        resp2 = _send_message(client, "More info", task_id=task_id)
-        t2 = resp2.json()["result"]
-        assert t2["status"]["state"] == "completed"
-        assert t2["contextId"] == ctx
-        assert t2["id"] == task_id
-        assert call_count[0] == 2
-        assert server._context_tasks == {ctx: [task_id]}
-        assert set(server._tasks) == {task_id}
+        result = _make_result("half", exhausted=True)
+        monkeypatch.setattr(session_mod.Session, "ask", lambda *_: result)
+        task = _task_of(_send_message(client, "Start"))
+        assert task["status"]["state"] == "TASK_STATE_FAILED"
+        assert "ran out of turns" in task["status"]["message"]["parts"][0]["text"]
+        assert task["artifacts"][0]["parts"] == [{"text": "half"}]
+
+    def test_waiting_task_can_be_canceled(self, monkeypatch, client):
+        from swival import session as session_mod
+
+        result = _make_input_required_result()
+        monkeypatch.setattr(session_mod.Session, "ask", lambda *_: result)
+        params = {"id": _task_of(_send_message(client, "Start"))["id"]}
+        reply = client.post("/", json=_jsonrpc("CancelTask", params)).json()
+        assert reply["result"]["status"]["state"] == "TASK_STATE_CANCELED"
 
 
 class TestTaskReferenceValidation:
@@ -280,11 +286,7 @@ class TestTaskReferenceValidation:
 
         monkeypatch.setattr(session_mod.Session, "ask", record_ask)
         task_id = "unknown-task"
-        message = {
-            "role": "user",
-            "parts": [{"type": "text", "text": "Continue"}],
-            "taskId": task_id,
-        }
+        message = _message("Continue", taskId=task_id)
         state = _server_execution_state(server)
 
         response = client.post(
@@ -301,8 +303,7 @@ class TestTaskReferenceValidation:
         assert "result" not in body
         assert calls == []
         assert _server_execution_state(server) == state
-        assert server._concurrency_sem is not None
-        assert server._concurrency_sem._value == server._max_concurrent  # noqa: SLF001
+        assert not server._runs
 
     @pytest.mark.parametrize("method", ["SendMessage", "SendStreamingMessage"])
     def test_mismatched_context_is_rejected_without_state_change(
@@ -317,17 +318,10 @@ class TestTaskReferenceValidation:
             return _make_input_required_result()
 
         monkeypatch.setattr(session_mod.Session, "ask", record_ask)
-        task = _send_message(client, "Start", context_id="right-context").json()[
-            "result"
-        ]
-        assert task["status"]["state"] == "input-required"
+        task = _task_of(_send_message(client, "Start", context_id="right-context"))
+        assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
         state = _server_execution_state(server)
-        message = {
-            "role": "user",
-            "parts": [{"type": "text", "text": "Continue"}],
-            "contextId": "wrong-context",
-            "taskId": task["id"],
-        }
+        message = _message("Continue", contextId="wrong-context", taskId=task["id"])
 
         response = client.post(
             "/",
@@ -343,8 +337,7 @@ class TestTaskReferenceValidation:
         assert "result" not in body
         assert calls == ["Start"]
         assert _server_execution_state(server) == state
-        assert server._concurrency_sem is not None
-        assert server._concurrency_sem._value == server._max_concurrent  # noqa: SLF001
+        assert not server._runs
 
 
 # ---------------------------------------------------------------------------
@@ -361,9 +354,8 @@ class TestTTLExpiry:
             port=0,
             ttl=1,  # 1s TTL
         )
-        from starlette.testclient import TestClient
 
-        tc = TestClient(srv.app)
+        tc = _client(srv)
 
         ctx = str(uuid.uuid4())
         resp1 = _send_message(tc, "Hello", context_id=ctx)
@@ -376,8 +368,8 @@ class TestTTLExpiry:
         # Even if the session is gone, a follow-up should succeed with a fresh session
         resp2 = _send_message(tc, "Hello again", context_id=ctx)
         assert resp2.status_code == 200
-        t2 = resp2.json()["result"]
-        assert t2["status"]["state"] == "completed"
+        t2 = _task_of(resp2)
+        assert t2["status"]["state"] == "TASK_STATE_COMPLETED"
 
 
 # ---------------------------------------------------------------------------
@@ -392,7 +384,7 @@ class TestConcurrentContexts:
         for ctx in contexts:
             resp = _send_message(client, f"Question for {ctx}", context_id=ctx)
             assert resp.status_code == 200
-            responses.append(resp.json()["result"])
+            responses.append(_task_of(resp))
 
         # Each should have its own contextId
         returned_contexts = {r["contextId"] for r in responses}
@@ -421,10 +413,64 @@ class TestAgentCard:
         card = resp.json()
         assert "skills" in card
         assert isinstance(card["skills"], list)
+        assert card["capabilities"]["streaming"] is True
 
     def test_card_content_type(self, client):
         resp = client.get("/.well-known/agent-card.json")
         assert "application/json" in resp.headers.get("content-type", "")
+
+    @staticmethod
+    def _card_urls(bind_host, host_header, headers=None):
+
+        srv = A2aServer(session_kwargs={}, host=bind_host, port=8080)
+        card = (
+            _client(srv)
+            .get(
+                "/.well-known/agent-card.json",
+                headers={"Host": host_header, **(headers or {})},
+            )
+            .json()
+        )
+        return {interface["url"] for interface in card["supportedInterfaces"]}
+
+    @pytest.mark.parametrize("bind_host", ["0.0.0.0", "::", ""])
+    @pytest.mark.parametrize(
+        "host_header", ["192.168.1.5:9000", "my-box.example.com", "[fe80::1]:8080"]
+    )
+    def test_wildcard_bind_advertises_the_requested_host(self, bind_host, host_header):
+        assert self._card_urls(bind_host, host_header) == {f"http://{host_header}/"}
+
+    @pytest.mark.parametrize(
+        "host_header",
+        [
+            "",
+            "evil.example/path",
+            "user@evil.example",
+            "evil.example:80/x",
+            "evil.example?x",
+            "evil.example#x",
+            "a b",
+            "host:",
+            "host:99999",
+            "[::1",
+            "::1",
+        ],
+    )
+    def test_unusable_host_header_is_ignored(self, host_header):
+        assert self._card_urls("0.0.0.0", host_header) == {"http://0.0.0.0:8080/"}
+
+    @pytest.mark.parametrize(
+        "forwarded, scheme",
+        [("https", "https"), ("HTTPS", "https"), ("http", "http"), ("ftp", "http")],
+    )
+    def test_card_keeps_the_scheme_of_a_tls_proxy(self, forwarded, scheme):
+        urls = self._card_urls(
+            "0.0.0.0", "agent.example", {"X-Forwarded-Proto": forwarded}
+        )
+        assert urls == {f"{scheme}://agent.example/"}
+
+    def test_specific_bind_host_keeps_its_url(self):
+        assert self._card_urls("10.0.0.7", "other:1") == {"http://10.0.0.7:8080/"}
 
 
 # ---------------------------------------------------------------------------
@@ -433,102 +479,22 @@ class TestAgentCard:
 
 
 class TestAuth:
-    def test_no_auth_required_by_default(self, client):
-        resp = _send_message(client, "Hello")
-        assert resp.status_code == 200
-
-    def test_bearer_token_accepted(self, _patch_session):
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            auth_token="secret-token-123",
-        )
-        from starlette.testclient import TestClient
-
-        tc = TestClient(srv.app)
-
-        resp = tc.post(
-            "/",
-            json=_jsonrpc(
-                "SendMessage",
-                {
-                    "message": {
-                        "role": "user",
-                        "parts": [{"type": "text", "text": "hi"}],
-                    },
-                },
-            ),
-            headers={"Authorization": "Bearer secret-token-123"},
-        )
-        assert resp.status_code == 200
-        assert "result" in resp.json()
-
-    def test_missing_token_rejected(self, _patch_session):
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            auth_token="secret-token-123",
-        )
-        from starlette.testclient import TestClient
-
-        tc = TestClient(srv.app)
-
-        resp = tc.post(
-            "/",
-            json=_jsonrpc(
-                "SendMessage",
-                {
-                    "message": {
-                        "role": "user",
-                        "parts": [{"type": "text", "text": "hi"}],
-                    },
-                },
-            ),
-        )
-        # Should be 401 or a JSON-RPC error
-        assert resp.status_code in (401, 403) or "error" in resp.json()
-
-    def test_wrong_token_rejected(self, _patch_session):
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            auth_token="secret-token-123",
-        )
-        from starlette.testclient import TestClient
-
-        tc = TestClient(srv.app)
-
-        resp = tc.post(
-            "/",
-            json=_jsonrpc(
-                "SendMessage",
-                {
-                    "message": {
-                        "role": "user",
-                        "parts": [{"type": "text", "text": "hi"}],
-                    },
-                },
-            ),
-            headers={"Authorization": "Bearer wrong-token"},
-        )
-        assert resp.status_code in (401, 403) or "error" in resp.json()
-
-    def test_agent_card_accessible_without_auth(self, _patch_session):
-        """The agent card endpoint should be publicly accessible even with auth."""
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            auth_token="secret-token-123",
-        )
-        from starlette.testclient import TestClient
-
-        tc = TestClient(srv.app)
-        resp = tc.get("/.well-known/agent-card.json")
-        assert resp.status_code == 200
+    @pytest.mark.parametrize(
+        "headers, status",
+        [
+            ({"Authorization": "Bearer secret"}, 200),
+            ({"Authorization": "Bearer wrong"}, 401),
+            ({}, 401),
+        ],
+    )
+    def test_bearer_token(self, headers, status):
+        client = _client(A2aServer({"base_dir": "/tmp"}, auth_token="secret"))
+        resp = client.post("/", json=_jsonrpc("ListTasks", {}), headers=headers)
+        assert resp.status_code == status
+        assert ("result" in resp.json()) is (status == 200)
+        if status == 401:
+            assert resp.headers["www-authenticate"] == "Bearer"
+        assert client.get("/.well-known/agent-card.json").status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -540,7 +506,7 @@ class TestGetTask:
     def test_get_existing_task(self, client):
         # Create a task first
         send_resp = _send_message(client, "Hello")
-        task_id = send_resp.json()["result"]["id"]
+        task_id = _task_of(send_resp)["id"]
 
         # Now retrieve it
         get_resp = _get_task(client, task_id)
@@ -559,7 +525,7 @@ class TestGetTask:
 
     def test_get_task_preserves_status(self, client):
         send_resp = _send_message(client, "Hello")
-        task = send_resp.json()["result"]
+        task = _task_of(send_resp)
         task_id = task["id"]
 
         get_resp = _get_task(client, task_id)
@@ -578,9 +544,12 @@ class TestListTasks:
         assert resp.status_code == 200
         body = resp.json()
         assert "result" in body
-        tasks = body["result"]
-        assert isinstance(tasks, list)
-        assert len(tasks) == 0
+        assert body["result"] == {
+            "tasks": [],
+            "nextPageToken": "",
+            "pageSize": 50,
+            "totalSize": 0,
+        }
 
     def test_list_tasks_by_context(self, client):
         ctx = str(uuid.uuid4())
@@ -589,7 +558,7 @@ class TestListTasks:
         _send_message(client, "Q3", context_id="other-ctx")
 
         resp = _list_tasks(client, context_id=ctx)
-        tasks = resp.json()["result"]
+        tasks = resp.json()["result"]["tasks"]
         assert len(tasks) == 2
         assert all(t["contextId"] == ctx for t in tasks)
 
@@ -598,8 +567,72 @@ class TestListTasks:
         _send_message(client, "Q2", context_id="ctx-b")
 
         resp = _list_tasks(client)
-        tasks = resp.json()["result"]
-        assert len(tasks) >= 2
+        tasks = resp.json()["result"]["tasks"]
+        assert len(tasks) == 2
+        assert all("artifacts" not in t for t in tasks)
+
+    def test_pages_go_from_the_newest_to_the_oldest(self, server, client):
+        ids = [_task_of(_send_message(client, f"Q{i}"))["id"] for i in range(5)]
+        for i, task_id in enumerate(ids):
+            # Tasks 2 and 3 share a timestamp, on both sides of a page break.
+            server._tasks[task_id].status_ms = 1000 * (3 if i == 2 else i)
+        seen = []
+        token = ""
+        while True:
+            params = {"pageSize": 2, "pageToken": token}
+            page = client.post("/", json=_jsonrpc("ListTasks", params)).json()["result"]
+            assert page["totalSize"] == 5
+            assert page["pageSize"] == 2
+            seen.append([t["id"] for t in page["tasks"]])
+            token = page["nextPageToken"]
+            if not token:
+                break
+        assert [len(ids) for ids in seen] == [2, 2, 1]
+        flat = [task_id for page in seen for task_id in page]
+        assert set(flat) == set(ids)
+        assert flat[0] == ids[4] and flat[-2:] == [ids[1], ids[0]]
+
+    def test_filters(self, server, client):
+        old, new = (_task_of(_send_message(client, q))["id"] for q in ("old", "new"))
+        server._tasks[old].status_ms = 1_000
+        server._tasks[new].status_ms = 2_000
+
+        def ids(**params):
+            reply = client.post("/", json=_jsonrpc("ListTasks", params)).json()
+            return [t["id"] for t in reply["result"]["tasks"]]
+
+        assert ids(status="TASK_STATE_COMPLETED") == [new, old]
+        assert ids(status="TASK_STATE_WORKING") == []
+        assert ids(statusTimestampAfter="1970-01-01T00:00:02.000Z") == [new]
+        assert ids(statusTimestampAfter="1970-01-01T00:00:01Z") == [new, old]
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"pageSize": 0},
+            {"pageSize": 101},
+            {"pageSize": True},
+            {"historyLength": -1},
+            {"status": "completed"},
+            {"pageToken": "???"},
+            {"pageToken": "\u00e9"},
+            {"statusTimestampAfter": "yesterday"},
+            {"statusTimestampAfter": "2026-01-01T00:00:00"},
+            {"contextId": 5},
+        ],
+    )
+    def test_invalid_parameters(self, client, params):
+        reply = client.post("/", json=_jsonrpc("ListTasks", params)).json()
+        assert reply["error"]["code"] == INVALID_PARAMS
+
+    def test_artifacts_on_request(self, client):
+        _send_message(client, "Q")
+        params = {"includeArtifacts": True, "historyLength": 0}
+        [task] = client.post("/", json=_jsonrpc("ListTasks", params)).json()["result"][
+            "tasks"
+        ]
+        assert task["artifacts"][0]["parts"] == [{"text": "answer to: Q"}]
+        assert "history" not in task
 
 
 # ---------------------------------------------------------------------------
@@ -643,20 +676,9 @@ class TestBuildAgentCard:
         assert card["version"]
         assert isinstance(card["skills"], list)
 
-    def test_card_includes_url(self):
-        card = build_agent_card(
-            session_kwargs={},
-            host="0.0.0.0",
-            port=9090,
-        )
-        # Should have some URL or supportedInterfaces
-        has_url = False
-        if "url" in card:
-            has_url = True
-        for iface in card.get("supportedInterfaces", []):
-            if "url" in iface:
-                has_url = True
-        assert has_url
+    def test_ipv6_host_is_bracketed(self):
+        card = build_agent_card(session_kwargs={}, host="::1", port=8080)
+        assert card["supportedInterfaces"][0]["url"] == "http://[::1]:8080/"
 
     def test_card_name_includes_provider(self):
         card = build_agent_card(
@@ -705,25 +727,6 @@ class TestBuildAgentCard:
         )
         assert card["description"] == "A specialized agent for code review"
 
-    def test_custom_name_none_uses_default(self):
-        card = build_agent_card(
-            session_kwargs={"provider": "openrouter", "model": "qwen3"},
-            host="127.0.0.1",
-            port=5000,
-            name=None,
-        )
-        assert "openrouter" in card["name"]
-        assert "qwen3" in card["name"]
-
-    def test_custom_description_none_uses_default(self):
-        card = build_agent_card(
-            session_kwargs={},
-            host="127.0.0.1",
-            port=5000,
-            description=None,
-        )
-        assert "coding agent" in card["description"]
-
     def test_skills_in_card(self):
         skills = [
             {
@@ -751,23 +754,30 @@ class TestBuildAgentCard:
         assert card["skills"][1]["id"] == "explain"
         assert "examples" not in card["skills"][1]
 
-    def test_skills_none_gives_empty_list(self):
+    @pytest.mark.parametrize("skills", [None, []])
+    def test_default_skill(self, skills):
+        """The protocol wants at least one."""
         card = build_agent_card(
-            session_kwargs={},
-            host="127.0.0.1",
-            port=5000,
-            skills=None,
+            session_kwargs={}, host="127.0.0.1", port=5000, skills=skills
         )
-        assert card["skills"] == []
+        [skill] = card["skills"]
+        assert skill["id"] == "ask"
+        assert skill["description"] and skill["tags"]
 
-    def test_skills_empty_list(self):
+    def test_required_skill_fields_are_filled_in(self):
         card = build_agent_card(
             session_kwargs={},
             host="127.0.0.1",
             port=5000,
-            skills=[],
+            skills=[{"id": "review"}, {"id": "explain", "tags": ["docs"]}],
         )
-        assert card["skills"] == []
+        assert card["skills"][0] == {
+            "id": "review",
+            "name": "review",
+            "description": "review",
+            "tags": ["review"],
+        }
+        assert card["skills"][1]["tags"] == ["docs"]
 
     def test_all_customizations_together(self):
         skills = [{"id": "ask", "name": "Ask", "description": "Ask a question"}]
@@ -783,7 +793,10 @@ class TestBuildAgentCard:
         assert card["name"] == "My Agent"
         assert card["description"] == "Does things"
         assert len(card["skills"]) == 1
-        assert "securitySchemes" in card
+        assert card["securitySchemes"] == {
+            "bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"}}
+        }
+        assert card["securityRequirements"] == [{"schemes": {"bearer": {"list": []}}}]
 
 
 # ---------------------------------------------------------------------------
@@ -792,27 +805,25 @@ class TestBuildAgentCard:
 
 
 class TestA2aTask:
-    def test_create_task(self):
-        task = A2aTask(
-            id="t1",
-            context_id="c1",
-            status="completed",
-        )
-        assert task.id == "t1"
-        assert task.context_id == "c1"
-        assert task.status == "completed"
-
     def test_task_defaults(self):
         task = A2aTask(id="t2", context_id="c2")
         assert task.messages == []
         assert task.artifacts == []
-        assert task.status == "working"
+        assert task.status == "TASK_STATE_SUBMITTED"
 
-    def test_task_timestamps(self):
-        task = A2aTask(id="t3", context_id="c3")
-        assert task.created_at is not None
-        assert task.updated_at is not None
-        assert task.updated_at >= task.created_at
+    def test_status_timestamp(self):
+        task = A2aTask(id="t3", context_id="c3", status_ms=1_234)
+        assert task.to_wire()["status"]["timestamp"] == "1970-01-01T00:00:01.234Z"
+        task.set_status("TASK_STATE_WORKING")
+        assert task.status_ms > 1_234
+
+    @pytest.mark.parametrize(
+        "length, expected",
+        [(None, ["a", "b", "c"]), (0, None), (2, ["b", "c"]), (9, ["a", "b", "c"])],
+    )
+    def test_history_length(self, length, expected):
+        task = A2aTask(id="t", context_id="c", messages=["a", "b", "c"])
+        assert task.to_wire(length).get("history") == expected
 
 
 # ---------------------------------------------------------------------------
@@ -821,11 +832,6 @@ class TestA2aTask:
 
 
 class TestEdgeCases:
-    def test_empty_message_text(self, client):
-        resp = _send_message(client, "")
-        # Should still succeed or return a sensible error
-        assert resp.status_code == 200
-
     def test_missing_message_in_params(self, client):
         resp = client.post("/", json=_jsonrpc("SendMessage", {}))
         body = resp.json()
@@ -888,20 +894,19 @@ class TestLRUEviction:
             port=0,
             max_sessions=2,
         )
-        from starlette.testclient import TestClient
 
-        tc = TestClient(srv.app)
+        tc = _client(srv)
 
         # Fill to capacity
         resp1 = _send_message(tc, "Q1", context_id="ctx-1")
-        assert resp1.json()["result"]["status"]["state"] == "completed"
+        assert _task_of(resp1)["status"]["state"] == "TASK_STATE_COMPLETED"
         resp2 = _send_message(tc, "Q2", context_id="ctx-2")
-        assert resp2.json()["result"]["status"]["state"] == "completed"
+        assert _task_of(resp2)["status"]["state"] == "TASK_STATE_COMPLETED"
         assert len(srv._sessions) == 2
 
         # Third context should succeed by evicting the LRU (ctx-1)
         resp3 = _send_message(tc, "Q3", context_id="ctx-3")
-        assert resp3.json()["result"]["status"]["state"] == "completed"
+        assert _task_of(resp3)["status"]["state"] == "TASK_STATE_COMPLETED"
         assert len(srv._sessions) == 2
         assert "ctx-3" in srv._sessions
         assert "ctx-1" not in srv._sessions
@@ -914,7 +919,7 @@ class TestLRUEviction:
 
 def _send_streaming_message(client, message, context_id=None, task_id=None):
     """Send a SendStreamingMessage JSON-RPC request and parse SSE events."""
-    msg = {"role": "user", "parts": [{"type": "text", "text": message}]}
+    msg = _message(message)
     if context_id:
         msg["contextId"] = context_id
     if task_id:
@@ -929,26 +934,14 @@ def _send_streaming_message(client, message, context_id=None, task_id=None):
 
 
 def _parse_sse_events(response_text):
-    """Parse SSE text into a list of (event_type, data_dict) tuples."""
+    """Parse a stream into a list of (kind, payload) tuples."""
     events = []
-    current_event = None
-    current_data = []
-
-    for line in response_text.split("\n"):
-        if line.startswith("event: "):
-            current_event = line[7:]
-        elif line.startswith("data: "):
-            current_data.append(line[6:])
-        elif line == "" and current_event is not None:
-            data_str = "\n".join(current_data)
-            try:
-                data = json.loads(data_str)
-            except json.JSONDecodeError:
-                data = data_str
-            events.append((current_event, data))
-            current_event = None
-            current_data = []
-
+    for frame in response_text.strip().split("\n\n"):
+        assert frame.startswith("data: ")
+        reply = json.loads(frame[6:])
+        assert reply["jsonrpc"] == "2.0"
+        [(kind, payload)] = reply["result"].items()
+        events.append((kind, payload))
     return events
 
 
@@ -961,7 +954,6 @@ class TestCancelTask:
     def test_cancel_working_task(self, _patch_session, monkeypatch):
         """CancelTask sets the cancellation flag and returns canceled status."""
         from swival import session as session_mod
-        from starlette.testclient import TestClient
 
         cancel_event = threading.Event()
 
@@ -977,7 +969,7 @@ class TestCancelTask:
             host="127.0.0.1",
             port=0,
         )
-        tc = TestClient(srv.app)
+        tc = _client(srv)
 
         # Start a task in a thread
         result_holder = {}
@@ -994,35 +986,54 @@ class TestCancelTask:
 
         # Find the task
         list_resp = tc.post("/", json=_jsonrpc("ListTasks", {}))
-        tasks = list_resp.json()["result"]
+        tasks = list_resp.json()["result"]["tasks"]
         assert len(tasks) >= 1
         task_id = tasks[0]["id"]
 
         # Cancel it
         cancel_resp = tc.post("/", json=_jsonrpc("CancelTask", {"id": task_id}))
-        assert cancel_resp.json()["result"]["status"]["state"] == "canceled"
+        assert cancel_resp.json()["result"]["status"]["state"] == "TASK_STATE_CANCELED"
 
         # Release the slow_ask
         cancel_event.set()
         t.join(timeout=5)
 
+    @pytest.mark.parametrize("streaming", [False, True])
+    def test_error_while_stopping_keeps_the_task_canceled(
+        self, monkeypatch, server, client, streaming
+    ):
+        from swival import session as session_mod
+
+        def ask(self, q):
+            self.cancel_flag.set()
+            raise RuntimeError("connection reset")
+
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        if streaming:
+            resp = _send_streaming_message(client, "hello")
+            status = _parse_sse_events(resp.text)[-1][1]["status"]
+        else:
+            status = _task_of(_send_message(client, "hello"))["status"]
+
+        assert status["state"] == "TASK_STATE_CANCELED"
+        assert "connection reset" in status["message"]["parts"][0]["text"]
+        (task,) = server._tasks.values()
+        assert task.status == "TASK_STATE_CANCELED"
+
     def test_cancel_terminal_task_fails(self, _patch_session, client):
         """CancelTask on a completed task returns an error."""
         resp = _send_message(client, "hello")
-        task_id = resp.json()["result"]["id"]
+        task_id = _task_of(resp)["id"]
 
         cancel_resp = client.post("/", json=_jsonrpc("CancelTask", {"id": task_id}))
-        assert "error" in cancel_resp.json()
+        assert cancel_resp.json()["error"]["code"] == -32002  # TaskNotCancelable
 
-    def test_cancel_missing_task_fails(self, client):
-        """CancelTask with unknown task ID returns error."""
-        resp = client.post("/", json=_jsonrpc("CancelTask", {"id": "nonexistent"}))
-        assert "error" in resp.json()
-
-    def test_cancel_missing_id_fails(self, client):
-        """CancelTask without id param returns error."""
-        resp = client.post("/", json=_jsonrpc("CancelTask", {}))
-        assert "error" in resp.json()
+    @pytest.mark.parametrize(
+        "params, code", [({"id": "nonexistent"}, TASK_NOT_FOUND), ({}, INVALID_PARAMS)]
+    )
+    def test_cancel_unknown_task_fails(self, client, params, code):
+        reply = client.post("/", json=_jsonrpc("CancelTask", params)).json()
+        assert reply["error"]["code"] == code
 
 
 # ---------------------------------------------------------------------------
@@ -1031,130 +1042,91 @@ class TestCancelTask:
 
 
 class TestSendStreamingMessage:
-    def test_streaming_returns_sse(self, _patch_session, client):
-        """SendStreamingMessage returns SSE content type."""
+    def test_sequence_of_updates(self, client):
         resp = _send_streaming_message(client, "hello")
         assert resp.status_code == 200
-        assert "text/event-stream" in resp.headers.get("content-type", "")
+        assert resp.headers["content-type"].startswith("text/event-stream")
 
-    def test_streaming_has_initial_working_status(self, _patch_session, client):
-        """SSE stream starts with a TaskStatusUpdateEvent in working state."""
-        resp = _send_streaming_message(client, "hello")
-        events = _parse_sse_events(resp.text)
-        assert len(events) >= 1
-        first = events[0]
-        assert first[0] == "TaskStatusUpdateEvent"
-        assert first[1]["status"]["state"] == "working"
+        (kind, task), *updates = _parse_sse_events(resp.text)
+        assert kind == "task"
+        assert task["status"]["state"] == "TASK_STATE_WORKING"
+        assert task["history"][0]["parts"] == [{"text": "hello"}]
+        updates = [(k, u) for k, u in updates if "metadata" not in u]
+        assert [k for k, _ in updates] == ["artifactUpdate", "statusUpdate"]
+        assert updates[0][1]["artifact"]["parts"] == [{"text": "answer to: hello"}]
+        assert updates[1][1]["status"]["state"] == "TASK_STATE_COMPLETED"
+        for _, update in updates:
+            assert update["taskId"] == task["id"]
+            assert update["contextId"] == task["contextId"]
 
-    def test_streaming_ends_with_completed_status(self, _patch_session, client):
-        """SSE stream ends with a TaskStatusUpdateEvent in completed state."""
-        resp = _send_streaming_message(client, "hello")
-        events = _parse_sse_events(resp.text)
-        status_events = [e for e in events if e[0] == "TaskStatusUpdateEvent"]
-        last_status = status_events[-1]
-        assert last_status[1]["status"]["state"] == "completed"
-
-    def test_streaming_includes_final_artifact(self, _patch_session, client):
-        """SSE stream includes a TaskArtifactUpdateEvent with the answer."""
-        resp = _send_streaming_message(client, "hello")
-        events = _parse_sse_events(resp.text)
-        artifact_events = [e for e in events if e[0] == "TaskArtifactUpdateEvent"]
-        assert len(artifact_events) >= 1
-        last_artifact = artifact_events[-1]
-        parts = last_artifact[1]["artifact"]["parts"]
-        assert any("answer to: hello" in p.get("text", "") for p in parts)
-
-    def test_streaming_has_task_and_context_ids(self, _patch_session, client):
-        """All SSE events include taskId and contextId."""
-        resp = _send_streaming_message(client, "hello")
-        events = _parse_sse_events(resp.text)
-        for event_type, data in events:
-            assert "taskId" in data, f"Missing taskId in {event_type}"
-            assert "contextId" in data, f"Missing contextId in {event_type}"
-
-    def test_streaming_empty_message_returns_error(self, _patch_session, client):
-        """SendStreamingMessage with empty text returns a JSON error, not SSE."""
-        msg = {"role": "user", "parts": [{"type": "text", "text": "   "}]}
-        resp = client.post(
-            "/",
-            json=_jsonrpc("SendStreamingMessage", {"message": msg}),
-        )
-        # Should be a normal JSON error response, not SSE
-        body = resp.json()
-        assert "error" in body
-
-    def test_task_id_without_context_resumes_task(self, monkeypatch, server, client):
+    def test_stream_ends_as_soon_as_the_answer_is_ready(self, monkeypatch, server):
+        """The end must not wait for a heartbeat, nor overtake queued events."""
         from swival import session as session_mod
 
-        call_count = [0]
+        def ask(self, q):
+            self.event_callback("text_chunk", {"text": "one"})
+            time.sleep(0.1)
+            self.event_callback("text_chunk", {"text": "two"})
+            self.event_callback("text_chunk", {"text": "three"})
+            time.sleep(0.1)
+            return _make_result("three")
 
-        def mock_ask(self, question):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return _make_input_required_result()
-            return _make_result("resumed answer")
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        server.heartbeat_interval = 2
+        resp = _send_streaming_message(_client(server), "hello")
+        events = [data for _, data in _parse_sse_events(resp.text)]
 
-        monkeypatch.setattr(session_mod.Session, "ask", mock_ask)
-        context_id = str(uuid.uuid4())
-        task = _send_message(client, "Start", context_id=context_id).json()["result"]
-        task_id = task["id"]
-
-        response = _send_streaming_message(client, "More info", task_id=task_id)
-        events = _parse_sse_events(response.text)
-
-        assert response.headers["content-type"].startswith("text/event-stream")
-        assert all(event[1]["taskId"] == task_id for event in events)
-        assert all(event[1]["contextId"] == context_id for event in events)
-        assert events[-1][1]["status"]["state"] == "completed"
-        assert call_count[0] == 2
-        assert server._context_tasks == {context_id: [task_id]}
-        assert set(server._tasks) == {task_id}
-
-    def test_streaming_with_event_callback(self, monkeypatch):
-        """SSE stream maps event_callback events to SSE frames."""
-        from swival import session as session_mod
-
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
-
-        def ask_with_callback(self, q):
-            # The session should have event_callback set by the server
-            if self.event_callback:
-                self.event_callback("text_chunk", {"text": "partial"})
-                self.event_callback("tool_start", {"name": "read_file"})
-                self.event_callback(
-                    "tool_finish", {"name": "read_file", "elapsed": 0.1}
-                )
-            return _make_result(f"answer: {q}")
-
-        monkeypatch.setattr(session_mod.Session, "ask", ask_with_callback)
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            heartbeat_interval=0.05,
-        )
-        from starlette.testclient import TestClient
-
-        tc = TestClient(srv.app)
-        resp = _send_streaming_message(tc, "do something")
-        events = _parse_sse_events(resp.text)
-
-        # Should have artifact events for the text_chunk
-        artifact_events = [e for e in events if e[0] == "TaskArtifactUpdateEvent"]
-        assert any(
-            "partial" in e[1]["artifact"]["parts"][0].get("text", "")
-            for e in artifact_events
-        )
-
-        # Should have status events for tool lifecycle
-        status_events = [
-            e
+        assert not [e for e in events if e.get("metadata", {}).get("type")]
+        seen = [
+            e["artifact"]["parts"][0]["text"]
+            if "artifact" in e
+            else e["status"]["state"]
             for e in events
-            if e[0] == "TaskStatusUpdateEvent"
-            and e[1].get("metadata", {}).get("type") in ("tool_start", "tool_finish")
         ]
-        assert len(status_events) >= 2
+        assert seen == [
+            "TASK_STATE_WORKING",
+            "one",
+            "two",
+            "three",
+            "TASK_STATE_COMPLETED",
+        ]
+        artifacts = [e["artifact"] for e in events if "artifact" in e]
+        assert len({a["artifactId"] for a in artifacts}) == 1
+        [task] = server._tasks.values()
+        assert task.artifacts == [artifacts[-1]]
+
+    def test_heartbeats_while_the_agent_is_silent(self, monkeypatch, client):
+        from swival import session as session_mod
+
+        def ask(self, q):
+            time.sleep(0.3)
+            return _make_result()
+
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        events = _parse_sse_events(_send_streaming_message(client, "hello").text)
+        beats = [e["metadata"] for _, e in events if "metadata" in e]
+        assert {b["type"] for b in beats} == {"heartbeat"}
+        idle = [b["idle"] for b in beats]
+        assert idle == sorted(idle) and idle[-1] > 0
+
+    def test_agent_events_are_sent_as_metadata(self, monkeypatch, server):
+        from swival import session as session_mod
+
+        def ask(self, q):
+            self.event_callback("tool_start", {"name": "read_file"})
+            self.event_callback("tool_finish", {"name": "read_file", "elapsed": 0.1})
+            self.event_callback("status_update", {"turn": 1, "type": "reasoning"})
+            return _make_result()
+
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        server.heartbeat_interval = 5
+        resp = _send_streaming_message(_client(server), "do something")
+        updates = [update for _, update in _parse_sse_events(resp.text)]
+        assert [u["metadata"] for u in updates if "metadata" in u] == [
+            {"type": "tool_start", "tool": "read_file"},
+            {"type": "tool_finish", "tool": "read_file", "elapsed": 0.1},
+            {"type": "reasoning", "turn": 1},
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -1164,13 +1136,12 @@ class TestSendStreamingMessage:
 
 class TestRateLimiting:
     def test_unverified_bearer_header_cannot_bypass_ip_limit(self, tmp_path):
-        from starlette.testclient import TestClient
 
         srv = A2aServer(
             session_kwargs={"base_dir": str(tmp_path)},
             max_requests_per_minute=2,
         )
-        with TestClient(srv.app) as client:
+        with _client(srv) as client:
             statuses = [
                 client.post(
                     "/", json=_jsonrpc("ListTasks", {}), headers=headers
@@ -1206,9 +1177,8 @@ class TestRateLimiting:
             port=0,
             max_requests_per_minute=3,
         )
-        from starlette.testclient import TestClient
 
-        tc = TestClient(srv.app)
+        tc = _client(srv)
 
         # Send 3 requests (within limit)
         for _ in range(3):
@@ -1229,8 +1199,6 @@ class TestRateLimiting:
 class TestRequestSizeValidation:
     @pytest.mark.parametrize("oversized", [False, True])
     def test_chunked_body_stops_at_size_limit(self, oversized):
-        import asyncio
-
         from starlette.requests import Request
 
         raw = json.dumps(_jsonrpc("ListTasks", {})).encode()
@@ -1251,7 +1219,12 @@ class TestRequestSizeValidation:
                 "more_body": oversized or received < len(chunks),
             }
 
-        request = Request({"type": "http", "headers": []}, receive=receive)
+        scope = {
+            "type": "http",
+            "headers": [(b"a2a-version", b"1.0")],
+            "query_string": b"",
+        }
+        request = Request(scope, receive=receive)
         response = asyncio.run(srv._handle_jsonrpc(request))
         assert response.status_code == (413 if oversized else 200)
         assert received == 2
@@ -1264,13 +1237,12 @@ class TestRequestSizeValidation:
             port=0,
             max_request_size=100,  # very small for testing
         )
-        from starlette.testclient import TestClient
 
-        tc = TestClient(srv.app)
+        tc = _client(srv)
 
         # Build a request larger than 100 bytes
         big_text = "x" * 200
-        msg = {"role": "user", "parts": [{"type": "text", "text": big_text}]}
+        msg = _message(big_text)
         resp = tc.post("/", json=_jsonrpc("SendMessage", {"message": msg}))
         assert resp.status_code == 413
 
@@ -1281,59 +1253,15 @@ class TestRequestSizeValidation:
 
 
 class TestConcurrencyLimit:
-    def test_concurrent_requests_limited(self, _patch_session, monkeypatch):
-        """Max concurrent requests beyond limit gets rejected."""
-        from swival import session as session_mod
-        from starlette.testclient import TestClient
-
-        barrier = threading.Barrier(3, timeout=5)
-
-        def slow_ask(self, q):
-            try:
-                barrier.wait()
-            except threading.BrokenBarrierError:
-                pass
-            time.sleep(0.1)
-            return _make_result(f"answer: {q}")
-
-        monkeypatch.setattr(session_mod.Session, "ask", slow_ask)
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_concurrent=2,
-        )
-        tc = TestClient(srv.app)
-
-        results = []
-
-        def send(ctx):
-            r = _send_message(tc, "hello", context_id=ctx)
-            results.append(r.status_code)
-
-        threads = [threading.Thread(target=send, args=(f"ctx-{i}",)) for i in range(3)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=10)
-
-        # At least one should have been rate-limited (429) OR all succeed
-        # (depends on timing). The important thing is no 500 errors.
-        assert all(s in (200, 429) for s in results)
-
-
-# ---------------------------------------------------------------------------
-# Agent Card streaming capability
-# ---------------------------------------------------------------------------
-
-
-class TestAgentCardStreaming:
-    def test_card_advertises_streaming(self, client):
-        """Agent card now advertises streaming: true."""
-        resp = client.get("/.well-known/agent-card.json")
-        card = resp.json()
-        assert card["capabilities"]["streaming"] is True
+    @pytest.mark.parametrize("send", [_send_message, _send_streaming_message])
+    def test_too_many_running_tasks(self, monkeypatch, server, send):
+        server._max_concurrent = 1
+        gate = _Gate(monkeypatch)
+        with _client(server) as client:
+            params = _params("one", immediately=True)
+            client.post("/", json=_jsonrpc("SendMessage", params))
+            assert send(client, "two").status_code == 429
+            gate.release.set()
 
 
 # ---------------------------------------------------------------------------
@@ -1455,408 +1383,514 @@ class TestCancelMidToolBatch:
         assert len(cancel_events) == 1
 
 
-# ---------------------------------------------------------------------------
-# Streaming concurrency actually limits active streams
-# ---------------------------------------------------------------------------
+class _Gate:
+    """Session.ask() stand-in that answers when told to."""
 
-
-class TestStreamingConcurrencyLimit:
-    def test_streaming_holds_semaphore(self, monkeypatch):
-        """Concurrent streaming requests are limited by max_concurrent."""
+    def __init__(self, monkeypatch):
         from swival import session as session_mod
-        from starlette.testclient import TestClient
 
-        barrier = threading.Barrier(2, timeout=5)
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
+        self.started = threading.Semaphore(0)
+        self.release = threading.Event()
+        self.questions = []
+        gate = self
 
-        def slow_ask(self, q):
-            try:
-                barrier.wait()
-            except threading.BrokenBarrierError:
+        def ask(self, question):
+            gate.questions.append(question)
+            gate.started.release()
+            while not (gate.release.wait(0.01) or self.cancel_flag.is_set()):
                 pass
-            time.sleep(0.2)
-            return _make_result(f"answer: {q}")
+            return _make_result(f"answer: {question}")
 
-        monkeypatch.setattr(session_mod.Session, "ask", slow_ask)
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
 
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_concurrent=1,
-            heartbeat_interval=0.05,
-        )
-        tc = TestClient(srv.app)
-
-        results = []
-
-        def do_stream(ctx):
-            r = _send_streaming_message(tc, "hello", context_id=ctx)
-            results.append(r.status_code)
-
-        t1 = threading.Thread(target=do_stream, args=("ctx-a",))
-        t2 = threading.Thread(target=do_stream, args=("ctx-b",))
-        t1.start()
-        t2.start()
-        t1.join(timeout=15)
-        t2.join(timeout=15)
-
-        # With max_concurrent=1, one should succeed and one should be rejected
-        assert 429 in results, (
-            f"Expected one 429 rejection with max_concurrent=1, got {results}"
-        )
+    async def wait_started(self):
+        assert await asyncio.to_thread(self.started.acquire, timeout=5)
 
 
-# ---------------------------------------------------------------------------
-# Duplicate artifact suppression
-# ---------------------------------------------------------------------------
+def _params(text, *, immediately=False, **fields):
+    return {
+        "message": _message(text, **fields),
+        "configuration": {"returnImmediately": immediately},
+    }
 
 
-class TestNoDuplicateArtifact:
-    def test_exact_match_suppresses_duplicate(self, monkeypatch):
-        """When text_chunk streams the exact final answer, no duplicate artifact."""
-        from swival import session as session_mod
-        from starlette.testclient import TestClient
+async def _drain(response):
+    text = "".join([frame async for frame in response.body_iterator])
+    return _parse_sse_events(text)
 
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
 
-        def ask_with_text_chunk(self, q):
-            if self.event_callback:
-                self.event_callback("text_chunk", {"text": "the answer"})
-            return _make_result("the answer")
+async def _settle(server):
+    """Wait until every background run is over."""
+    while server._background:
+        await asyncio.wait(server._background, timeout=5)
 
-        monkeypatch.setattr(session_mod.Session, "ask", ask_with_text_chunk)
 
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            heartbeat_interval=0.05,
-        )
-        tc = TestClient(srv.app)
-        resp = _send_streaming_message(tc, "hello")
-        events = _parse_sse_events(resp.text)
+class TestReturnImmediately:
+    def test_returns_while_the_agent_works(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
 
-        artifact_events = [e for e in events if e[0] == "TaskArtifactUpdateEvent"]
-        answer_artifacts = [
-            e
-            for e in artifact_events
-            if any("the answer" in p.get("text", "") for p in e[1]["artifact"]["parts"])
-        ]
-        assert len(answer_artifacts) == 1
+        async def run():
+            reply = await server._handle_send_message(_params("hi", immediately=True))
+            assert reply["task"]["status"]["state"] == "TASK_STATE_WORKING"
+            task_id = {"id": reply["task"]["id"]}
+            await gate.wait_started()
+            gate.release.set()
+            await _settle(server)
+            done = await server._handle_get_task(task_id)
+            assert done["status"]["state"] == "TASK_STATE_COMPLETED"
+            assert done["artifacts"][0]["parts"] == [{"text": "answer: hi"}]
+            assert not server._runs
 
-    def test_partial_chunk_does_not_suppress_final(self, monkeypatch):
-        """A partial text_chunk should NOT suppress the real final answer artifact."""
-        from swival import session as session_mod
-        from starlette.testclient import TestClient
+        asyncio.run(run())
 
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
+    def test_does_not_wait_for_a_busy_context(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
 
-        def ask_with_partial(self, q):
-            if self.event_callback:
-                self.event_callback("text_chunk", {"text": "partial"})
-            return _make_result("full answer")
-
-        monkeypatch.setattr(session_mod.Session, "ask", ask_with_partial)
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            heartbeat_interval=0.05,
-        )
-        tc = TestClient(srv.app)
-        resp = _send_streaming_message(tc, "hello")
-        events = _parse_sse_events(resp.text)
-
-        artifact_events = [e for e in events if e[0] == "TaskArtifactUpdateEvent"]
-        # Both the partial chunk AND the final answer should be present
-        partial = [
-            e
-            for e in artifact_events
-            if any("partial" in p.get("text", "") for p in e[1]["artifact"]["parts"])
-        ]
-        final = [
-            e
-            for e in artifact_events
-            if any(
-                "full answer" in p.get("text", "") for p in e[1]["artifact"]["parts"]
+        async def run():
+            send = server._handle_send_message
+            await send(_params("one", immediately=True, contextId="c"))
+            await gate.wait_started()
+            canceled = await asyncio.wait_for(
+                send(_params("two", immediately=True, contextId="c")), 1
             )
-        ]
-        assert len(partial) == 1
-        assert len(final) == 1
+            canceled = {"id": canceled["task"]["id"]}
+            queued = await send(_params("three", immediately=True, contextId="c"))
+            assert queued["task"]["status"]["state"] == "TASK_STATE_SUBMITTED"
 
+            await server._handle_cancel_task(canceled)
+            stream = await server._handle_subscribe({"id": queued["task"]["id"]}, 1)
+            gate.release.set()
+            events = await _drain(stream)
+            states = [e["status"]["state"] for _, e in events if "status" in e]
+            assert states == [
+                "TASK_STATE_SUBMITTED",
+                "TASK_STATE_WORKING",
+                "TASK_STATE_COMPLETED",
+            ]
+            await _settle(server)
+            assert gate.questions == ["one", "three"]
+            status = (await server._handle_get_task(canceled))["status"]
+            assert status["state"] == "TASK_STATE_CANCELED"
+            assert not server._runs
 
-# ---------------------------------------------------------------------------
-# Status update metadata preservation
-# ---------------------------------------------------------------------------
+        asyncio.run(run())
 
-
-class TestStatusUpdateMetadata:
-    def test_reasoning_metadata_preserved(self, monkeypatch):
-        """Reasoning status updates preserve their subtype in SSE metadata."""
-        from swival import session as session_mod
-        from starlette.testclient import TestClient
-
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
-
-        def ask_with_reasoning(self, q):
-            if self.event_callback:
-                self.event_callback(
-                    "status_update",
-                    {"turn": 1, "type": "reasoning", "text_length": 42},
-                )
-            return _make_result(f"answer: {q}")
-
-        monkeypatch.setattr(session_mod.Session, "ask", ask_with_reasoning)
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            heartbeat_interval=0.05,
-        )
-        tc = TestClient(srv.app)
-        resp = _send_streaming_message(tc, "hello")
-        events = _parse_sse_events(resp.text)
-
-        reasoning_events = [
-            e
-            for e in events
-            if e[0] == "TaskStatusUpdateEvent"
-            and e[1].get("metadata", {}).get("type") == "reasoning"
-        ]
-        assert len(reasoning_events) == 1
-        meta = reasoning_events[0][1]["metadata"]
-        assert meta["text_length"] == 42
-        assert meta["turn"] == 1
-
-
-# ---------------------------------------------------------------------------
-# Disconnect cleanup finalizes task
-# ---------------------------------------------------------------------------
-
-
-class TestDisconnectFinalizesTask:
-    """_streaming_cleanup must finalize the task after the future completes."""
-
-    def test_disconnect_after_initial_status_releases_resources(
-        self, tmp_path, monkeypatch, _patch_session
+    @pytest.mark.parametrize("method", ["send_message", "send_streaming_message"])
+    def test_waiting_in_a_busy_context_can_be_canceled(
+        self, monkeypatch, server, method
     ):
-        import asyncio
-
-        srv = A2aServer(session_kwargs={"base_dir": str(tmp_path)})
+        """Streams start right away, and nobody waits for a canceled task."""
+        gate = _Gate(monkeypatch)
 
         async def run():
-            started = asyncio.Event()
-            finish = asyncio.Event()
-            cleaned = asyncio.Event()
-            cleanup = srv._streaming_cleanup
-
-            async def controlled_ask(*args, **kwargs):
-                started.set()
-                await finish.wait()
-                return _make_result("done")
-
-            async def observed_cleanup(*args):
-                await cleanup(*args)
-                cleaned.set()
-
-            monkeypatch.setattr(asyncio, "to_thread", controlled_ask)
-            monkeypatch.setattr(srv, "_streaming_cleanup", observed_cleanup)
-            srv._concurrency_sem = asyncio.Semaphore(0)
-            response = await srv._handle_send_streaming_message(
-                {"message": {"parts": [{"text": "hello"}], "contextId": "ctx"}},
-                1,
+            await server._handle_send_message(
+                _params("one", immediately=True, contextId="c")
             )
-            stream = response.body_iterator
-            initial = await anext(stream)
-            assert '"state": "working"' in initial
-            await started.wait()
-            task = next(iter(srv._tasks.values()))
-            lock = srv._context_locks["ctx"]
-            try:
-                await stream.aclose()
-                assert task.cancel_flag.is_set()
-                assert lock.locked()
-                assert srv._concurrency_sem.locked()
-            finally:
-                finish.set()
-            await asyncio.wait_for(cleaned.wait(), timeout=1)
-            assert task.status == "canceled"
-            assert not lock.locked()
-            assert not srv._active_contexts
-            assert srv._concurrency_sem._value == 1
-            assert srv._sessions["ctx"].event_callback is None
-            assert srv._sessions["ctx"].cancel_flag is None
+            await gate.wait_started()
+            params = _params("two", contextId="c")
+            if method == "send_message":
+                waiting = asyncio.ensure_future(server._handle_send_message(params))
+                while len(server._tasks) < 2:
+                    await asyncio.sleep(0)
+            else:
+                stream = await asyncio.wait_for(
+                    server._handle_send_streaming_message(params, 1), 1
+                )
+                assert "TASK_STATE_SUBMITTED" in await anext(stream.body_iterator)
+                waiting = asyncio.ensure_future(_drain(stream))
+            _, task_id = server._tasks
+            await server._handle_cancel_task({"id": task_id})
+            assert "TASK_STATE_CANCELED" in str(await asyncio.wait_for(waiting, 1))
+            assert len(server._runs) == 1
+            gate.release.set()
+            await _settle(server)
+            assert gate.questions == ["one"]
 
         asyncio.run(run())
 
-    def test_cleanup_finalizes_successful_task(self, _patch_session):
-        """_streaming_cleanup calls _finalize_task on success."""
-        import asyncio
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-        )
-        ctx_id = "ctx-cleanup-ok"
-        srv._get_or_create_session(ctx_id)
-        task = srv._create_task(ctx_id)
-        srv._active_contexts.add(ctx_id)
-        assert task.status == "working"
-
-        lock = asyncio.Lock()
-
-        async def run():
-            await lock.acquire()
-            # Simulate ask_future completing with a result
-            future = asyncio.get_event_loop().create_future()
-            future.set_result(_make_result("cleanup answer"))
-            await srv._streaming_cleanup(future, lock, task, ctx_id)
-
-        asyncio.run(run())
-
-        assert task.status == "completed"
-        assert len(task.artifacts) == 1
-        assert task.artifacts[0]["parts"][0]["text"] == "cleanup answer"
-        assert not lock.locked()
-        assert ctx_id not in srv._active_contexts
-
-    def test_cleanup_marks_canceled_when_flag_set(self, _patch_session):
-        """_streaming_cleanup marks task canceled if cancel_flag was set."""
-        import asyncio
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-        )
-        ctx_id = "ctx-cleanup-cancel"
-        srv._get_or_create_session(ctx_id)
-        task = srv._create_task(ctx_id)
-        task.cancel_flag.set()
-        srv._active_contexts.add(ctx_id)
-
-        lock = asyncio.Lock()
-
-        async def run():
-            await lock.acquire()
-            future = asyncio.get_event_loop().create_future()
-            # Result with answer=None, exhausted=True (cancel path)
-            future.set_result(_make_result(answer=None, exhausted=True))
-            await srv._streaming_cleanup(future, lock, task, ctx_id)
-
-        asyncio.run(run())
-
-        # cancel_flag takes priority in _finalize_task
-        assert task.status == "canceled"
-        assert not lock.locked()
-        assert ctx_id not in srv._active_contexts
-
-    def test_cleanup_marks_failed_on_exception(self, _patch_session):
-        """_streaming_cleanup marks task failed if ask_future raises."""
-        import asyncio
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-        )
-        ctx_id = "ctx-cleanup-err"
-        srv._get_or_create_session(ctx_id)
-        task = srv._create_task(ctx_id)
-        srv._active_contexts.add(ctx_id)
-
-        lock = asyncio.Lock()
-
-        async def run():
-            await lock.acquire()
-            future = asyncio.get_event_loop().create_future()
-            future.set_exception(RuntimeError("kaboom"))
-            await srv._streaming_cleanup(future, lock, task, ctx_id)
-
-        asyncio.run(run())
-
-        assert task.status == "failed"
-        assert any(
-            "kaboom" in m.get("parts", [{}])[0].get("text", "") for m in task.messages
-        )
-        assert not lock.locked()
-        assert ctx_id not in srv._active_contexts
-
-    def test_cleanup_releases_concurrency_semaphore(self, _patch_session):
-        """_streaming_cleanup releases the concurrency semaphore."""
-        import asyncio
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_concurrent=5,
-        )
-        ctx_id = "ctx-cleanup-sem"
-        srv._get_or_create_session(ctx_id)
-        task = srv._create_task(ctx_id)
-        srv._active_contexts.add(ctx_id)
-
-        lock = asyncio.Lock()
-
-        async def run():
-            srv._concurrency_sem = asyncio.Semaphore(5)
-            # Simulate one slot being held
-            await srv._concurrency_sem.acquire()
-            assert srv._concurrency_sem._value == 4  # noqa: SLF001
-
-            await lock.acquire()
-            future = asyncio.get_event_loop().create_future()
-            future.set_result(_make_result("done"))
-            await srv._streaming_cleanup(future, lock, task, ctx_id)
-            # Semaphore should be released
-            assert srv._concurrency_sem._value == 5  # noqa: SLF001
-
-        asyncio.run(run())
-
-    def test_streaming_error_in_generator_marks_failed(self, monkeypatch):
-        """If ask() raises, the SSE generator marks the task failed via GetTask."""
-        from starlette.testclient import TestClient
+    def test_queued_answer_no_longer_asks_for_input(self, monkeypatch, server):
         from swival import session as session_mod
 
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
+        async def run():
+            monkeypatch.setattr(
+                session_mod.Session, "ask", lambda *_: _make_input_required_result()
+            )
+            send = server._handle_send_message
+            task_id = (await send(_params("start", contextId="c")))["task"]["id"]
+            gate = _Gate(monkeypatch)
+            await send(_params("other", immediately=True, contextId="c"))
+            await gate.wait_started()
+            reply = await send(_params("answer", immediately=True, taskId=task_id))
+            assert reply["task"]["status"]["state"] == "TASK_STATE_SUBMITTED"
+            gate.release.set()
+            await _settle(server)
+            assert gate.questions == ["other", "answer"]
 
-        def exploding_ask(self, q):
-            raise RuntimeError("kaboom")
+        asyncio.run(run())
 
-        monkeypatch.setattr(session_mod.Session, "ask", exploding_ask)
+    def test_queued_runs_count_and_keep_their_context(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
+        server.max_sessions = 1
 
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            heartbeat_interval=0.05,
+        async def run():
+            send = server._handle_send_message
+            for text in ("one", "two"):
+                await send(_params(text, immediately=True, contextId="c"))
+            await gate.wait_started()
+            assert len(server._runs) == 2
+            server._evict_lru()
+            server._session_access["c"] -= server.ttl + 1
+            server._cleanup_expired()
+            assert set(server._sessions) == {"c"}
+            assert len(server._tasks) == 2
+            gate.release.set()
+            await _settle(server)
+
+        asyncio.run(run())
+
+    @pytest.mark.parametrize("error", [ValueError, RuntimeError])
+    def test_queued_task_that_cannot_start_fails(self, monkeypatch, server, error):
+        gate = _Gate(monkeypatch)
+
+        async def run():
+            send = server._handle_send_message
+            await send(_params("one", immediately=True, contextId="c"))
+            await gate.wait_started()
+            queued = await send(_params("two", immediately=True, contextId="c"))
+            monkeypatch.setattr(
+                server,
+                "_get_or_create_session",
+                Mock(side_effect=error("bad config")),
+            )
+            gate.release.set()
+            await _settle(server)
+            task = await server._handle_get_task({"id": queued["task"]["id"]})
+            assert task["status"]["state"] == "TASK_STATE_FAILED"
+            assert "bad config" in task["status"]["message"]["parts"][0]["text"]
+            assert not server._runs
+
+        asyncio.run(run())
+
+
+class TestSubscribe:
+    def test_every_stream_gets_every_event(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
+
+        async def run():
+            first = await server._handle_send_streaming_message(_params("hi"), 1)
+            await gate.wait_started()
+            [task_id] = server._tasks
+            second = await server._handle_subscribe({"id": task_id}, 2)
+            closed = await server._handle_subscribe({"id": task_id}, 3)
+            await anext(closed.body_iterator)
+            await closed.body_iterator.aclose()
+            assert len(server._runs[task_id]._streams) == 2
+            gate.release.set()
+            ours, theirs = await asyncio.gather(_drain(first), _drain(second))
+            ours = [e for e in ours if "metadata" not in e[1]]
+            theirs = [e for e in theirs if "metadata" not in e[1]]
+            assert [kind for kind, _ in ours] == [
+                "task",
+                "artifactUpdate",
+                "statusUpdate",
+            ]
+            assert ours[1:] == theirs[1:]
+
+        asyncio.run(run())
+
+    def test_settled_task_is_refused(self, client):
+        task = _task_of(_send_message(client, "hi"))
+        reply = client.post("/", json=_jsonrpc("SubscribeToTask", {"id": task["id"]}))
+        assert reply.json()["error"]["code"] == -32004
+
+    def test_task_waiting_for_input_only_sends_its_state(self, monkeypatch, client):
+        from swival import session as session_mod
+
+        monkeypatch.setattr(
+            session_mod.Session, "ask", lambda self, q: _make_input_required_result()
         )
-        tc = TestClient(srv.app)
+        task = _task_of(_send_message(client, "hi"))
+        reply = client.post("/", json=_jsonrpc("SubscribeToTask", {"id": task["id"]}))
+        [(kind, state)] = _parse_sse_events(reply.text)
+        assert (kind, state) == ("task", task)
 
-        resp = _send_streaming_message(tc, "hello")
-        events = _parse_sse_events(resp.text)
 
-        final_statuses = [
-            e
-            for e in events
-            if e[0] == "TaskStatusUpdateEvent"
-            and e[1].get("status", {}).get("state") == "failed"
-        ]
-        assert len(final_statuses) >= 1
+class TestProtocolErrors:
+    @pytest.mark.parametrize(
+        "version, accepted",
+        [("1.0", True), ("1.0.2", True), ("", False), ("0.3", False), ("1.1", False)],
+    )
+    def test_version_header(self, client, version, accepted):
+        headers = {"A2A-Version": version}
+        reply = client.post("/", json=_jsonrpc("ListTasks", {}), headers=headers).json()
+        assert ("result" in reply) is accepted
+        if not accepted:
+            assert reply["error"]["code"] == -32009
+            assert "A2A-Version: 1.0" in reply["error"]["message"]
 
-        assert len(srv._tasks) == 1
-        task = list(srv._tasks.values())[0]
-        assert task.status == "failed"
+    def test_version_as_a_query_parameter(self, client):
+        del client.headers["A2A-Version"]
+        reply = client.post("/?A2A-Version=1.0", json=_jsonrpc("ListTasks", {}))
+        assert "result" in reply.json()
+
+    @pytest.mark.parametrize(
+        "changes, code",
+        [
+            ({"messageId": ""}, INVALID_PARAMS),
+            ({"messageId": None}, INVALID_PARAMS),
+            ({"role": "user"}, INVALID_PARAMS),
+            ({"role": "ROLE_AGENT"}, INVALID_PARAMS),
+            ({"parts": []}, INVALID_PARAMS),
+            ({"parts": "hi"}, INVALID_PARAMS),
+            ({"parts": [{"text": "  "}]}, INVALID_PARAMS),
+            ({"parts": [{"text": 5}]}, INVALID_PARAMS),
+            ({"parts": [{"text": "see"}, {"url": "https://x.example"}]}, -32005),
+            ({"contextId": 5}, INVALID_PARAMS),
+            ({"taskId": ["t"]}, INVALID_PARAMS),
+            ({"taskId": "missing"}, TASK_NOT_FOUND),
+        ],
+    )
+    @pytest.mark.parametrize("method", ["SendMessage", "SendStreamingMessage"])
+    def test_invalid_message(self, server, client, method, changes, code):
+        params = {"message": _message("hi") | changes}
+        reply = client.post("/", json=_jsonrpc(method, params)).json()
+        assert reply["error"]["code"] == code
+        assert not server._tasks and not server._runs
+
+    @pytest.mark.parametrize(
+        "configuration, code",
+        [
+            ("fast", INVALID_PARAMS),
+            ({"historyLength": -1}, INVALID_PARAMS),
+            ({"taskPushNotificationConfig": {"url": "https://x.example"}}, -32003),
+        ],
+    )
+    def test_invalid_configuration(self, server, client, configuration, code):
+        params = {"message": _message("hi"), "configuration": configuration}
+        reply = client.post("/", json=_jsonrpc("SendMessage", params)).json()
+        assert reply["error"]["code"] == code
+        assert not server._tasks
+
+    @pytest.mark.parametrize(
+        "method, code",
+        [
+            ("CreateTaskPushNotificationConfig", -32003),
+            ("GetExtendedAgentCard", -32004),
+        ],
+    )
+    def test_optional_methods(self, client, method, code):
+        error = client.post("/", json=_jsonrpc(method, {})).json()["error"]
+        assert error["code"] == code
+        assert error["data"][0]["domain"] == "a2a-protocol.org"
+
+    def test_only_the_text_of_a_message_is_kept(self, client):
+        """What we send back to every client must be valid."""
+        message = _message("hi", metadata="odd", extensions=5)
+        message["parts"][0] |= {"mediaType": 7}
+        task = _task_of(
+            client.post("/", json=_jsonrpc("SendMessage", {"message": message}))
+        )
+        [kept] = task["history"]
+        assert kept == {
+            "messageId": "m1",
+            "role": "ROLE_USER",
+            "parts": [{"text": "hi"}],
+            "contextId": task["contextId"],
+            "taskId": task["id"],
+        }
+
+    @pytest.mark.parametrize("bad", ['"\\ud83d"', "NaN"])
+    def test_json_we_could_not_send_back(self, server, client, bad):
+        text = json.dumps(_jsonrpc("SendMessage", {"message": _message("BAD")}))
+        reply = client.post("/", content=text.replace('"BAD"', bad))
+        assert reply.json()["error"]["code"] == -32700
+        assert not server._tasks
+
+    @pytest.mark.parametrize("method", [["SendMessage"], {"a": 1}, 5])
+    def test_method_that_is_not_a_string(self, client, method):
+        reply = client.post("/", json=_jsonrpc(method, {}))
+        assert reply.json()["error"]["code"] == -32600
+
+    def test_settled_task_takes_no_more_messages(self, server, client):
+        task = _task_of(_send_message(client, "hi"))
+        reply = _send_message(client, "again", task_id=task["id"]).json()
+        assert reply["error"]["code"] == -32004
+        assert "without a taskId" in reply["error"]["message"]
+        assert len(server._tasks) == 1
+
+    def test_working_task_takes_no_more_messages(self, monkeypatch, server):
+        from swival.a2a_server import _RpcError
+
+        gate = _Gate(monkeypatch)
+
+        async def run():
+            reply = await server._handle_send_message(_params("hi", immediately=True))
+            await gate.wait_started()
+            with pytest.raises(_RpcError, match="still working"):
+                await server._handle_send_message(
+                    _params("more", taskId=reply["task"]["id"])
+                )
+            gate.release.set()
+            await _settle(server)
+
+        asyncio.run(run())
+
+
+class TestRunLifecycle:
+    """A run belongs to its task, not to the request that started it."""
+
+    def test_reply_is_the_task_as_it_settled(self, monkeypatch, server):
+        """Another client may resume it before the first one gets its reply."""
+        from swival import session as session_mod
+
+        monkeypatch.setattr(
+            session_mod.Session, "ask", lambda *_: _make_input_required_result()
+        )
+
+        async def run():
+            finish = type(server)._work
+
+            async def finish_then_resume(run, session, lock):
+                await finish(server, run, session, lock)
+                run.task.set_status("TASK_STATE_WORKING")
+
+            monkeypatch.setattr(server, "_work", finish_then_resume)
+            reply = await server._handle_send_message(_params("hi"))
+            assert reply["task"]["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
+
+        asyncio.run(run())
+
+    def test_heartbeat_does_not_overtake_events(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
+
+        async def run():
+            stream = await server._handle_send_streaming_message(_params("hi"), 1)
+            await anext(stream.body_iterator)
+            await gate.wait_started()
+            [work] = server._runs.values()
+
+            async def time_out_late(awaitable, timeout):
+                awaitable.close()
+                if not work.finished.is_set():
+                    gate.release.set()
+                    await work.finished.wait()
+                    raise TimeoutError
+                return work_queue.get_nowait()
+
+            [work_queue] = work._streams
+            monkeypatch.setattr(asyncio, "wait_for", time_out_late)
+            events = await _drain(stream)
+            assert [kind for kind, _ in events] == ["artifactUpdate", "statusUpdate"]
+
+        asyncio.run(run())
+
+    def test_disconnect_leaves_the_task_running(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
+
+        async def run():
+            params = _params("hi", contextId="ctx")
+            response = await server._handle_send_streaming_message(params, 1)
+            stream = response.body_iterator
+            assert "TASK_STATE_WORKING" in await anext(stream)
+            await gate.wait_started()
+            await stream.aclose()
+
+            [task] = server._tasks.values()
+            lock = server._context_locks["ctx"]
+            assert not task.cancel_flag.is_set()
+            assert lock.locked()
+            assert len(server._runs) == 1
+
+            gate.release.set()
+            await _settle(server)
+            assert task.status == "TASK_STATE_COMPLETED"
+            assert task.artifacts
+            assert not lock.locked()
+            assert not server._runs
+            assert server._sessions["ctx"].event_callback is None
+            assert server._sessions["ctx"].cancel_flag is None
+
+        asyncio.run(run())
+
+    def test_cancel_ends_the_streams_at_once(self, monkeypatch, server):
+        """The agent may need a while to stop, but the task is settled."""
+        from swival import session as session_mod
+
+        started, release = threading.Event(), threading.Event()
+
+        def stubborn_ask(self, question):
+            started.set()
+            release.wait(5)
+            self.event_callback("text_chunk", {"text": "too late"})
+            return _make_result("too late")
+
+        monkeypatch.setattr(session_mod.Session, "ask", stubborn_ask)
+
+        async def run():
+            params = _params("hi", contextId="ctx")
+            stream = await server._handle_send_streaming_message(params, 1)
+            await asyncio.to_thread(started.wait, 5)
+            [task_id] = server._tasks
+            canceled = await server._handle_cancel_task({"id": task_id})
+            events = await asyncio.wait_for(_drain(stream), 1)
+            assert events[-1][1]["status"]["state"] == "TASK_STATE_CANCELED"
+            assert len(server._runs) == 1
+
+            await asyncio.sleep(
+                0.01
+            )  # so that a second ending would change the timestamp
+            release.set()
+            await _settle(server)
+            task = await server._handle_get_task({"id": task_id})
+            assert task == canceled
+            assert not server._runs
+
+        asyncio.run(run())
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    def test_failure_releases_everything(self, monkeypatch, server, client, streaming):
+        from swival import session as session_mod
+
+        def ask(self, question):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        if streaming:
+            resp = _send_streaming_message(client, "hi", context_id="ctx")
+            status = _parse_sse_events(resp.text)[-1][1]["status"]
+        else:
+            status = _task_of(_send_message(client, "hi", context_id="ctx"))["status"]
+        assert status["state"] == "TASK_STATE_FAILED"
+        assert "boom" in status["message"]["parts"][0]["text"]
+        [task] = server._tasks.values()
+        assert task.status == "TASK_STATE_FAILED"
+        assert not server._runs
+        assert not server._context_locks["ctx"].locked()
+
+    def test_shutdown_stops_the_agents(self, monkeypatch, server):
+        gate = _Gate(monkeypatch)
+        with _client(server) as client:
+            params = _params("hi", immediately=True)
+            client.post("/", json=_jsonrpc("SendMessage", params))
+            assert gate.started.acquire(timeout=5)
+            [task] = server._tasks.values()
+            sessions = []
+            monkeypatch.setattr(
+                server, "_remove_context", lambda _: sessions.append(task.status)
+            )
+        assert task.cancel_flag.is_set()
+        assert sessions == ["TASK_STATE_CANCELED"]
 
 
 # ---------------------------------------------------------------------------
 # Active contexts protected from eviction/expiry
 # ---------------------------------------------------------------------------
+
+
+def _occupy(server, context_id):
+    """Make a context look busy."""
+    task = A2aTask(id=context_id, context_id=context_id)
+    server._runs[task.id] = _TaskRun(task, {}, "")
 
 
 class TestActiveContextProtection:
@@ -1877,27 +1911,12 @@ class TestActiveContextProtection:
         srv._session_access["ctx-new"] = time.monotonic()
 
         # Mark the oldest as active
-        srv._active_contexts.add("ctx-old")
+        _occupy(srv, "ctx-old")
 
         # Eviction should skip ctx-old and evict ctx-new instead
         srv._evict_lru()
         assert "ctx-old" in srv._sessions
         assert "ctx-new" not in srv._sessions
-
-    def test_evict_lru_no_candidates(self, _patch_session):
-        """If all contexts are active, eviction does nothing."""
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_sessions=1,
-        )
-        srv._get_or_create_session("ctx-1")
-        srv._active_contexts.add("ctx-1")
-
-        # Should not crash or evict
-        srv._evict_lru()
-        assert "ctx-1" in srv._sessions
 
     def test_cleanup_expired_skips_active_context(self, _patch_session):
         """TTL cleanup skips contexts that are actively processing."""
@@ -1915,7 +1934,7 @@ class TestActiveContextProtection:
         srv._session_access["ctx-idle"] = time.monotonic() - 100
 
         # Mark one as active
-        srv._active_contexts.add("ctx-active")
+        _occupy(srv, "ctx-active")
 
         srv._cleanup_expired()
 
@@ -1923,144 +1942,31 @@ class TestActiveContextProtection:
         assert "ctx-active" in srv._sessions
         assert "ctx-idle" not in srv._sessions
 
-    def test_finalize_refreshes_session_access(self, _patch_session):
-        """_finalize_task refreshes _session_access so finished tasks don't look stale."""
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-        )
-        srv._get_or_create_session("ctx-1")
-        # Backdate the session access
-        srv._session_access["ctx-1"] = time.monotonic() - 9999
-
-        task = srv._create_task("ctx-1")
-        result = _make_result("done")
-        old_access = srv._session_access["ctx-1"]
-        srv._finalize_task(task, result, "ctx-1")
-
-        assert srv._session_access["ctx-1"] > old_access
-
-    def test_max_sessions_hard_cap_when_all_active(self, _patch_session):
-        """Creating a session when all slots are active raises RuntimeError."""
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_sessions=1,
-        )
-        srv._get_or_create_session("ctx-1")
-        srv._active_contexts.add("ctx-1")
-
-        with pytest.raises(RuntimeError, match="Session limit reached"):
-            srv._get_or_create_session("ctx-2")
-
-        # Only the original session exists
-        assert len(srv._sessions) == 1
-        assert "ctx-1" in srv._sessions
-
-    def test_max_sessions_hard_cap_blocks_send_message(self, monkeypatch):
-        """SendMessage returns a JSON-RPC error when the session cap is hit."""
-        from starlette.testclient import TestClient
+    def test_run_protects_and_refreshes_its_context(self, monkeypatch, server, client):
         from swival import session as session_mod
 
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
-        monkeypatch.setattr(
-            session_mod.Session,
-            "ask",
-            lambda self, q: _make_result(f"answer: {q}"),
-        )
+        active = []
 
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_sessions=1,
-        )
-        # Pre-fill one active session
-        srv._get_or_create_session("ctx-occupied")
-        srv._active_contexts.add("ctx-occupied")
+        def ask(self, question):
+            active.append(server._busy_contexts())
+            server._session_access["ctx"] = time.monotonic() - 9999
+            return _make_result()
 
-        tc = TestClient(srv.app)
-        resp = _send_message(tc, "hello")
-        body = resp.json()
-        assert "error" in body
-        assert body["error"]["code"] == -32003  # RATE_LIMITED
+        monkeypatch.setattr(session_mod.Session, "ask", ask)
+        _send_message(client, "hello", context_id="ctx")
+        assert active == [{"ctx"}]
+        assert time.monotonic() - server._session_access["ctx"] < 60
 
-        # No task, context, or lock state should have been leaked
-        assert len(srv._tasks) == 0
-        assert len(srv._context_tasks) == 0
-        # Only the pre-existing context should have a lock
-        rejected_ctx = [k for k in srv._context_locks if k != "ctx-occupied"]
-        assert rejected_ctx == []
+    @pytest.mark.parametrize("send", [_send_message, _send_streaming_message])
+    def test_no_room_for_another_session(self, server, client, send):
+        server.max_sessions = 1
+        server._get_or_create_session("ctx-occupied")
+        _occupy(server, "ctx-occupied")
 
-    def test_max_sessions_hard_cap_blocks_streaming(self, monkeypatch):
-        """SendStreamingMessage returns JSON-RPC error (not SSE) when cap is hit."""
-        from starlette.testclient import TestClient
-        from swival import session as session_mod
-
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
-        monkeypatch.setattr(
-            session_mod.Session,
-            "ask",
-            lambda self, q: _make_result(f"answer: {q}"),
-        )
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-            max_sessions=1,
-            heartbeat_interval=0.05,
-        )
-        # Pre-fill one active session
-        srv._get_or_create_session("ctx-occupied")
-        srv._active_contexts.add("ctx-occupied")
-
-        tc = TestClient(srv.app)
-        resp = _send_streaming_message(tc, "hello")
-        body = resp.json()
-        # Should be a normal JSON-RPC error, not an SSE stream
-        assert "error" in body
-        assert body["error"]["code"] == -32003  # RATE_LIMITED
-
-        # No leaked state
-        assert len(srv._tasks) == 0
-        assert len(srv._context_tasks) == 0
-        rejected_ctx = [k for k in srv._context_locks if k != "ctx-occupied"]
-        assert rejected_ctx == []
-
-    def test_blocking_active_discard_after_finalize(self, monkeypatch):
-        """In blocking SendMessage, _active_contexts is cleared after _finalize_task."""
-        from starlette.testclient import TestClient
-        from swival import session as session_mod
-
-        monkeypatch.setattr(session_mod.Session, "_setup", lambda self: None)
-
-        finalize_order = []
-
-        orig_finalize = A2aServer._finalize_task
-
-        def tracking_finalize(self, task, result, context_id):
-            # At this point the context should still be active
-            finalize_order.append(context_id in self._active_contexts)
-            orig_finalize(self, task, result, context_id)
-
-        monkeypatch.setattr(A2aServer, "_finalize_task", tracking_finalize)
-        monkeypatch.setattr(
-            session_mod.Session,
-            "ask",
-            lambda self, q: _make_result(f"answer: {q}"),
-        )
-
-        srv = A2aServer(
-            session_kwargs={"provider": "lmstudio", "base_dir": "/tmp"},
-            host="127.0.0.1",
-            port=0,
-        )
-        tc = TestClient(srv.app)
-        resp = _send_message(tc, "hello")
-        assert resp.json()["result"]["status"]["state"] == "completed"
-
-        # _finalize_task was called while context was still active
-        assert finalize_order == [True]
+        error = send(client, "hello").json()["error"]
+        assert error["code"] == -32603
+        assert "Session limit" in error["message"]
+        assert set(server._sessions) == {"ctx-occupied"}
+        assert not server._tasks
+        assert not server._context_tasks
+        assert not server._context_locks

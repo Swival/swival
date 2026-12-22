@@ -7,7 +7,9 @@ naming or adds HTTP/REST binding support, only this file changes.
 
 from __future__ import annotations
 
+import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,21 +44,45 @@ AGENT_CARD_PATH = "/.well-known/agent-card.json"
 # --- Protocol version ---
 
 A2A_VERSION = "1.0"
+VERSION_HEADER = "A2A-Version"
 
 # --- Task state constants ---
 
-STATE_WORKING = "working"
-STATE_COMPLETED = "completed"
-STATE_FAILED = "failed"
-STATE_CANCELED = "canceled"
-STATE_REJECTED = "rejected"
-STATE_INPUT_REQUIRED = "input-required"
-STATE_AUTH_REQUIRED = "auth-required"
+STATE_SUBMITTED = "TASK_STATE_SUBMITTED"
+STATE_WORKING = "TASK_STATE_WORKING"
+STATE_COMPLETED = "TASK_STATE_COMPLETED"
+STATE_FAILED = "TASK_STATE_FAILED"
+STATE_CANCELED = "TASK_STATE_CANCELED"
+STATE_REJECTED = "TASK_STATE_REJECTED"
+STATE_INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
+STATE_AUTH_REQUIRED = "TASK_STATE_AUTH_REQUIRED"
 
 TERMINAL_STATES = frozenset(
     {STATE_COMPLETED, STATE_FAILED, STATE_CANCELED, STATE_REJECTED}
 )
 INTERRUPTED_STATES = frozenset({STATE_INPUT_REQUIRED, STATE_AUTH_REQUIRED})
+TASK_STATES = TERMINAL_STATES | INTERRUPTED_STATES | {STATE_SUBMITTED, STATE_WORKING}
+
+
+def state_label(state: str) -> str:
+    """Turn "TASK_STATE_INPUT_REQUIRED" into "input-required"."""
+    return state.removeprefix("TASK_STATE_").lower().replace("_", "-")
+
+
+ROLE_USER = "ROLE_USER"
+ROLE_AGENT = "ROLE_AGENT"
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+TASK_NOT_FOUND = -32001
+TASK_NOT_CANCELABLE = -32002
+PUSH_NOTIFICATION_NOT_SUPPORTED = -32003
+UNSUPPORTED_OPERATION = -32004
+CONTENT_TYPE_NOT_SUPPORTED = -32005
+VERSION_NOT_SUPPORTED = -32009
 
 # --- Server name validation (same rules as MCP) ---
 
@@ -136,29 +162,36 @@ def _to_snake(camel: str) -> str:
 
 
 @dataclass
-class Part:
-    """A2A message part (text only for now)."""
-
-    type: str = "text"
-    text: str = ""
-
-
-@dataclass
 class Message:
     """A2A Message object."""
 
-    role: str = "user"
+    role: str = ROLE_USER
     parts: list[dict] = field(default_factory=list)
     context_id: str | None = None
     task_id: str | None = None
+    message_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
     def to_wire(self) -> dict:
-        d: dict[str, Any] = {"role": self.role, "parts": self.parts}
+        d: dict[str, Any] = {
+            "messageId": self.message_id,
+            "role": self.role,
+            "parts": self.parts,
+        }
         if self.context_id is not None:
             d["contextId"] = self.context_id
         if self.task_id is not None:
             d["taskId"] = self.task_id
         return d
+
+    @classmethod
+    def from_wire(cls, data: dict) -> Message:
+        return cls(
+            role=data.get("role", ROLE_AGENT),
+            parts=data.get("parts", []),
+            context_id=data.get("contextId"),
+            task_id=data.get("taskId"),
+            message_id=data.get("messageId", ""),
+        )
 
 
 @dataclass
@@ -169,10 +202,12 @@ class SendMessageConfiguration:
         default_factory=lambda: ["text/plain", "application/json"]
     )
     return_immediately: bool = False
+    history_length: int = 0
 
     def to_wire(self) -> dict:
         return {
             "acceptedOutputModes": self.accepted_output_modes,
+            "historyLength": self.history_length,
             "returnImmediately": self.return_immediately,
         }
 
@@ -181,21 +216,19 @@ class SendMessageConfiguration:
 class TaskStatus:
     """A2A task status."""
 
-    state: str = "working"
+    state: str = STATE_WORKING
     message: Message | None = None
 
     @classmethod
     def from_wire(cls, data: dict) -> TaskStatus:
-        msg = None
-        if "message" in data:
-            msg_data = data["message"]
-            msg = Message(
-                role=msg_data.get("role", "agent"),
-                parts=msg_data.get("parts", []),
-                context_id=msg_data.get("contextId"),
-                task_id=msg_data.get("taskId"),
-            )
-        return cls(state=data.get("state", "working"), message=msg)
+        message = data.get("message")
+        state = data.get("state")
+        if not isinstance(state, str) or state not in TASK_STATES:
+            raise ValueError(f"its task has an unknown state: {state!r}")
+        return cls(
+            state=state,
+            message=Message.from_wire(message) if message else None,
+        )
 
 
 @dataclass
@@ -223,7 +256,6 @@ class Task:
     context_id: str = ""
     status: TaskStatus = field(default_factory=TaskStatus)
     artifacts: list[Artifact] = field(default_factory=list)
-    messages: list[dict] = field(default_factory=list)
 
     @classmethod
     def from_wire(cls, data: dict) -> Task:
@@ -233,7 +265,6 @@ class Task:
             context_id=data.get("contextId", ""),
             status=TaskStatus.from_wire(data.get("status", {})),
             artifacts=artifacts,
-            messages=data.get("messages", []),
         )
 
     @property
@@ -279,7 +310,8 @@ class AgentCard:
     name: str = ""
     description: str = ""
     version: str = "0.1.0"
-    url: str = ""
+    url: str = ""  # empty if the agent has no interface we can use
+    tenant: str | None = None
     skills: list[AgentSkill] = field(default_factory=list)
     capabilities: dict = field(default_factory=dict)
     default_input_modes: list[str] = field(default_factory=lambda: ["text/plain"])
@@ -288,13 +320,21 @@ class AgentCard:
     @classmethod
     def from_wire(cls, data: dict) -> AgentCard:
         skills = [AgentSkill.from_wire(s) for s in data.get("skills", [])]
-        interfaces = data.get("supportedInterfaces", [])
-        url = interfaces[0].get("url", "") if interfaces else ""
+        usable = [
+            i
+            for i in data.get("supportedInterfaces", [])
+            if i.get("protocolBinding") == "JSONRPC"
+            and str(i.get("protocolVersion", "")).split(".")[0] == "1"
+        ]
+        # An agent may refuse our 1.0 requests on an interface made for 1.1.
+        exact = (i for i in usable if i["protocolVersion"] == A2A_VERSION)
+        interface = next(exact, usable[0] if usable else {})
         return cls(
             name=data.get("name", ""),
             description=data.get("description", ""),
             version=data.get("version", "0.1.0"),
-            url=url,
+            url=interface.get("url", ""),
+            tenant=interface.get("tenant") or None,
             skills=skills,
             capabilities=data.get("capabilities", {}),
             default_input_modes=data.get("defaultInputModes", ["text/plain"]),
@@ -315,28 +355,39 @@ def jsonrpc_request(method: str, params: dict, req_id: int = 1) -> dict:
     }
 
 
+class JsonRpcError(ValueError):
+    """The peer answered a request with a JSON-RPC error."""
+
+
 def parse_jsonrpc_response(data: dict) -> dict:
     """Extract the result from a JSON-RPC 2.0 response.
 
-    Raises ValueError on JSON-RPC error responses.
+    Raises JsonRpcError on JSON-RPC error responses.
     """
     if "error" in data:
         err = data["error"]
         code = err.get("code", -1)
         message = err.get("message", "Unknown error")
-        raise ValueError(f"JSON-RPC error {code}: {message}")
+        raise JsonRpcError(f"JSON-RPC error {code}: {message}")
     return data.get("result", {})
 
 
 def extract_text_from_parts(parts: list[dict]) -> str:
-    """Extract text content from a list of A2A parts."""
+    """Return the text of A2A parts, with data as JSON and files as a link or a name."""
     texts = []
     for part in parts:
-        if part.get("type") == "text":
-            texts.append(part.get("text", ""))
-        elif "text" in part and "type" not in part:
+        if not isinstance(part, dict):
+            raise ValueError("a part of its message isn't an object")
+        if "text" in part:
             texts.append(part["text"])
-    return "\n".join(texts) if texts else ""
+        elif "data" in part:
+            texts.append(json.dumps(part["data"], ensure_ascii=False))
+        elif "url" in part:
+            texts.append(f"[file: {part['url']}]")
+        elif "raw" in part:
+            name = part.get("filename") or part.get("mediaType") or "unnamed"
+            texts.append(f"[file not shown: {name}]")
+    return "\n".join(texts)
 
 
 def extract_task_text(task: Task) -> str:
@@ -348,7 +399,8 @@ def extract_task_text(task: Task) -> str:
             texts.append(text)
     if task.status.message:
         text = extract_text_from_parts(task.status.message.parts)
-        if text:
+        # Some agents send their answer in both places.
+        if text and text not in texts:
             texts.append(text)
     return "\n".join(texts) if texts else "(empty response)"
 
@@ -369,45 +421,3 @@ class AgentEvent:
 
     kind: str
     data: dict = field(default_factory=dict)
-
-
-# --- A2A SSE event types (server-side) ---
-
-
-@dataclass
-class TaskStatusUpdateEvent:
-    """SSE event for task status transitions and heartbeats."""
-
-    task_id: str
-    context_id: str
-    state: str
-    message: dict | None = None
-    metadata: dict | None = None
-
-    def to_wire(self) -> dict:
-        result: dict[str, Any] = {
-            "taskId": self.task_id,
-            "contextId": self.context_id,
-            "status": {"state": self.state},
-        }
-        if self.message is not None:
-            result["status"]["message"] = self.message
-        if self.metadata is not None:
-            result["metadata"] = self.metadata
-        return result
-
-
-@dataclass
-class TaskArtifactUpdateEvent:
-    """SSE event for incremental artifact delivery (text chunks, final answer)."""
-
-    task_id: str
-    context_id: str
-    artifact: dict = field(default_factory=dict)
-
-    def to_wire(self) -> dict:
-        return {
-            "taskId": self.task_id,
-            "contextId": self.context_id,
-            "artifact": self.artifact,
-        }
