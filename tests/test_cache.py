@@ -225,7 +225,7 @@ class TestCacheHitMiss:
 
 
 def _old_db(path):
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, factory=_Connection)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         "CREATE TABLE cache (key TEXT PRIMARY KEY, request TEXT NOT NULL, "
@@ -248,6 +248,11 @@ class _Connection(sqlite3.Connection):
     """Records statements, and doesn't wait for locks."""
 
     statements: list[str] = []
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Some Linux distributions erase deleted data right away, even without VACUUM.
+        super().execute("PRAGMA secure_delete=OFF")
 
     def execute(self, sql, *args):
         self.statements.append(sql)
