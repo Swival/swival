@@ -151,6 +151,9 @@ def _absorb_trailing_newline(
         and end < len(content)
         and content[end] == "\n"
     ):
+        # Adding only a newline is a request for a blank line.
+        if new_string == old_string + "\n" and content.endswith(old_string, 0, end):
+            return end
         return end + 1
     return end
 

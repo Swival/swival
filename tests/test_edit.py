@@ -671,3 +671,19 @@ def test_line_break_pattern_matches_splitlines():
     breaks = {piece[-1] for piece in pieces[:-1]}
     assert set(_LINE_BREAK_RE.findall(every_char)) == breaks
     assert len(breaks) == 10
+
+
+@pytest.mark.parametrize(
+    "content, old, options, expected",
+    [
+        ("import os\nx = 1\n", "import os", {}, "import os\n\nx = 1\n"),
+        ("a\nb\nc\n", "a\nb", {}, "a\nb\n\nc\n"),
+        ("a\nb\na\nc\n", "a", {"replace_all": True}, "a\n\nb\na\n\nc\n"),
+        ("a\nb\na\nc\n", "a", {"line_number": 3}, "a\nb\na\n\nc\n"),
+        # Here the edit already removes the trailing spaces.
+        ("a  \nb  \nc\n", "a\nb", {}, "a\nb\nc\n"),
+        ("a  \nb  \nc\n", "a\nb", {"replace_all": True}, "a\nb\nc\n"),
+    ],
+)
+def test_adding_a_newline_adds_a_blank_line(content, old, options, expected):
+    assert replace(content, old, old + "\n", **options) == expected
