@@ -552,3 +552,30 @@ class TestToolCallArguments:
     def test_invalid_json_is_still_scanned(self, shield):
         encrypted = _encrypt_args(shield, f'{{"content": "{GHP_TOKEN}')
         assert GHP_TOKEN not in encrypted
+
+
+_BODY = "aB3dE6gH" * 4
+
+
+@pytest.mark.parametrize(
+    "body_regex, body, text",
+    [
+        ("[A-Za-z0-9_-]{30,60}", _BODY, "{}"),
+        ("[A-Za-z0-9_-]{40,60}", "aB3-E6_H" * 5, "{}"),
+        (r"[\w-]{40,60}", "aB3-E6_H" * 5, "{}"),
+        (r"\w{40}", "aB3dE6_H" * 5, "{}"),
+        ("[a-z0-9]{8}-[a-z0-9]{12}", "ab3de6gh-ab3de6ghij12", "{}"),
+        ("[A-Za-z0-9]{32}", _BODY, "{}_prod"),
+        ("[A-Za-z0-9]{32}", _BODY, "{}-prod"),
+        (r"[\w-]{32}", _BODY, "{}-prod"),
+        (r"\w{32}", _BODY, "{}_prod"),
+        (r"\w{32}", _BODY, "__{}__"),
+    ],
+)
+def test_separators_in_or_around_a_custom_token(body_regex, body, text):
+    pattern = {"name": "t", "prefix": "int_tok_", "body_regex": body_regex}
+    s = SecretShield(key=b"\x00" * 32, extra_patterns=[pattern])
+    original = "key " + text.format(f"int_tok_{body}") + " end"
+    encrypted = s.encrypt_text(original)
+    assert body not in encrypted
+    assert s.reverse_known(encrypted) == original

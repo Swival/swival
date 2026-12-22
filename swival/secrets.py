@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from fast_cipher.tokens import TokenEncryptor, scan
-from fast_cipher.tokens.alphabets import ALPHANUMERIC
+from fast_cipher.tokens.alphabets import ALPHANUMERIC, BASE64URL, Alphabet
 from fast_cipher.tokens.registry import BUILTIN_PATTERNS
 from fast_cipher.tokens.types import SimpleTokenPattern
 
@@ -25,6 +25,31 @@ ENCRYPT_KEY_ENV = "SWIVAL_ENCRYPT_KEY"
 
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_REGEX_ATOM = re.compile(r"\[\^?\]?(?:\\.|[^\]\\])*\]|\\.|[^\\]", re.DOTALL)
+
+
+def _accepts(body_regex: str, char: str) -> bool:
+    for atom in _REGEX_ATOM.findall(body_regex):
+        try:
+            if re.fullmatch(atom, char, re.ASCII):
+                return True
+        except re.error:
+            continue  # a lone quantifier or parenthesis
+    return False
+
+
+def _body_alphabet(body_regex: str) -> Alphabet:
+    """Letters and digits, plus "-" and "_" if the regex accepts them.
+
+    Without them, we would miss tokens that contain a separator.
+    If we always added them, we would miss tokens that are followed by one.
+    """
+    separators = "".join(sep for sep in "-_" if _accepts(body_regex, sep))
+    if not separators:
+        return ALPHANUMERIC
+    if separators == "-_":
+        return BASE64URL
+    return Alphabet(f"alphanumeric{separators}", ALPHANUMERIC.chars + separators)
 
 
 def build_token_patterns(extra_patterns: list | None) -> list[SimpleTokenPattern]:
@@ -32,10 +57,19 @@ def build_token_patterns(extra_patterns: list | None) -> list[SimpleTokenPattern
     patterns = []
     for pat in extra_patterns or ():
         pat = dict(pat)
-        pat.setdefault("body_alphabet", ALPHANUMERIC)
         pat.setdefault("min_body_length", len(pat.get("prefix", "")) + 8)
+        alphabets = [pat.pop("body_alphabet", None)]
+        if alphabets == [None]:
+            # Even if the regex accepts a separator, it may only follow the token.
+            widest = _body_alphabet(str(pat.get("body_regex", "")))
+            alphabets = [widest]
+            if widest is not ALPHANUMERIC:
+                alphabets.append(ALPHANUMERIC)
         try:
-            patterns.append(SimpleTokenPattern(**pat))
+            patterns.extend(
+                SimpleTokenPattern(**pat, body_alphabet=alphabet)
+                for alphabet in alphabets
+            )
         except TypeError as exc:
             raise ConfigError(
                 f"invalid encrypt_secrets_patterns entry {pat.get('name')!r}: {exc}"

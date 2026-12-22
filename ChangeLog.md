@@ -14,6 +14,7 @@ All notable user-facing changes to Swival.
 
 - Secrets are better protected:
   - `/restore` now respects `encrypt_secrets` and `llm_filter`.
+  - AWS-style keys at the start of a line in tool calls, and custom tokens with a `-` or `_`, are now encrypted.
 - `run_python` is not available with `--commands ask` any more, because it could run code without asking.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.

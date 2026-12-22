@@ -122,7 +122,9 @@ prefix = "int_tok_"
 body_regex = "[A-Za-z0-9_-]{40,60}"
 ```
 
-Each pattern requires a `name` field. The `prefix` and `body_regex` fields define what to match. The body alphabet defaults to alphanumeric characters and minimum body length defaults to `len(prefix) + 8`.
+Each pattern requires a `name` field. The `prefix` and `body_regex` fields define what to match.
+
+The body alphabet defaults to alphanumeric characters, plus `-` and `_` when `body_regex` accepts them, and minimum body length defaults to `len(prefix) + 8`.
 
 In the library API:
 
