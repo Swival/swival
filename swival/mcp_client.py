@@ -761,6 +761,8 @@ class McpManager:
         from contextlib import AsyncExitStack
         import mcp
 
+        # Leave some time to start with the tools we have if the next pages are slow.
+        list_deadline = self._loop.time() + 0.8 * _startup_timeout(config)
         stack = AsyncExitStack()
         await stack.__aenter__()
 
@@ -785,14 +787,18 @@ class McpManager:
                 )
                 await session.initialize()
 
-            tools_result = await session.list_tools()
+            tools = await _list_all_tools(
+                session,
+                list_deadline,
+                lambda reason: self._warning_notice(
+                    f"MCP server {name!r}: some tools may be missing, {reason}"
+                ),
+            )
 
             self._sessions[name] = session
 
             # Convert schemas
-            tool_pairs, non_idempotent_tools = _convert_mcp_tool_pairs(
-                name, tools_result.tools
-            )
+            tool_pairs, non_idempotent_tools = _convert_mcp_tool_pairs(name, tools)
             wanted = set(config.get("python_tools") or ())
             self._python_tool_meta[name] = {
                 schema["function"]["name"]: {
@@ -800,9 +806,7 @@ class McpManager:
                     "input_schema": tool.input_schema or {"type": "object"},
                     "output_schema": tool.output_schema,
                 }
-                for (schema, _original_name), tool in zip(
-                    tool_pairs, tools_result.tools
-                )
+                for (schema, _original_name), tool in zip(tool_pairs, tools)
                 if tool.name in wanted
             }
             self._non_idempotent_tools.update(non_idempotent_tools)
@@ -816,7 +820,7 @@ class McpManager:
                 for schema, original_name in tool_pairs
             }
 
-            self._server_start_notice(name, len(tools_result.tools))
+            self._server_start_notice(name, len(tools))
 
             ready.set()
 
@@ -1051,6 +1055,34 @@ def _mcp_tool_to_openai(server_name: str, tool) -> tuple[dict, str]:
         },
     }
     return result, original_name
+
+
+async def _list_all_tools(session, deadline: float, warn) -> list:
+    """Fetch every page of the server's tool list.
+
+    If a later page fails or is too slow, we keep the tools we already have and call *warn*.
+    """
+    import mcp.types as types
+
+    page = await session.list_tools()
+    tools = list(page.tools)
+    names = {tool.name for tool in tools}
+    while (cursor := page.next_cursor) is not None:  # "" is a valid cursor
+        try:
+            async with asyncio.timeout_at(deadline):
+                page = await session.list_tools(
+                    params=types.PaginatedRequestParams(cursor=cursor)
+                )
+        except Exception as exc:
+            warn(f"listing the next page failed: {_describe_exception(exc)}")
+            break
+        # Some servers ignore the cursor and keep sending the same tools.
+        new = [tool for tool in page.tools if tool.name not in names]
+        if not new:
+            break
+        tools.extend(new)
+        names.update(tool.name for tool in new)
+    return tools
 
 
 def _mcp_tool_is_non_idempotent(tool) -> bool:

@@ -2007,6 +2007,63 @@ class TestWireResults:
         assert result.endswith("\n\nquota exceeded")
 
 
+_PAGED_SERVER = '''
+"""Bare JSON-RPC MCP server that lists five tools, two per page."""
+
+import json
+import sys
+
+TOOLS = [{"name": f"tool{i}", "inputSchema": {"type": "object"}} for i in range(1, 6)]
+ignores_cursor = "ignore-cursor" in sys.argv
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "initialize":
+        result = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "paged", "version": "0"},
+        }
+    else:
+        cursor = (msg.get("params") or {}).get("cursor")
+        at = 0 if ignores_cursor else int(cursor or 0)
+        result = {"tools": TOOLS[at:at + 2]}
+        if at + 2 < len(TOOLS):
+            result["nextCursor"] = str(at + 2)
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
+
+
+class TestToolPagination:
+    @staticmethod
+    def _listed(tmp_path, *args):
+        script = tmp_path / "paged.py"
+        script.write_text(_PAGED_SERVER)
+        config = {
+            "command": sys.executable,
+            "args": [str(script), *args],
+            "python_tools": ["tool1", "tool5"],
+        }
+        manager = McpManager({"paged": config})
+        manager.start()
+        try:
+            names = [t["function"]["name"] for t in manager.list_tools()]
+            return names, manager.python_tools()
+        finally:
+            manager.close()
+
+    def test_every_page_is_listed(self, tmp_path):
+        names, python_tools = self._listed(tmp_path)
+        assert names == [f"mcp__paged__tool{i}" for i in range(1, 6)]
+        assert python_tools == ["mcp__paged__tool1", "mcp__paged__tool5"]
+
+    def test_server_that_ignores_the_cursor(self, tmp_path):
+        names, _ = self._listed(tmp_path, "ignore-cursor")
+        assert names == ["mcp__paged__tool1", "mcp__paged__tool2"]
+
+
 class TestRoots:
     """Roots decide where servers put the files they write.
 
@@ -2151,3 +2208,27 @@ class TestRoots:
         execute_input(parse_input_line("/add-dir /nowhere/at/all"), ctx)
         execute_input(parse_input_line(f"/add-dir {tmp_path / 'extra'}"), ctx)
         assert len(granted) == 1
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_failed_tool_page_keeps_the_previous_ones(failure):
+    from types import SimpleNamespace
+
+    from swival.mcp_client import _list_all_tools
+
+    async def list_tools(params=None):
+        if params is None:
+            return SimpleNamespace(tools=[SimpleNamespace(name="a")], next_cursor="")
+        if failure == "error":
+            raise ValueError("invalid cursor")
+        await asyncio.sleep(5)
+
+    async def run():
+        deadline = asyncio.get_running_loop().time() + 0.05
+        session = SimpleNamespace(list_tools=list_tools)
+        return await _list_all_tools(session, deadline, warnings.append)
+
+    warnings = []
+    [tool] = asyncio.run(run())
+    assert tool.name == "a"
+    assert len(warnings) == 1
