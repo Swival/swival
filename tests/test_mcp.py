@@ -1289,6 +1289,28 @@ class TestMcpManagerLifecycle:
         finally:
             mgr.close()
 
+    @pytest.mark.parametrize("failure", ["timeout", "error"])
+    def test_close_waits_for_a_server_that_did_not_start(self, monkeypatch, failure):
+        """Otherwise, the server process could be left running."""
+        cleaned_up = []
+
+        async def lifecycle(self, _name, _config, ready, error, _event):
+            try:
+                if failure == "timeout":
+                    await asyncio.Event().wait()
+                error[0] = ConnectionError("refused")
+                ready.set()
+            finally:
+                await asyncio.sleep(0.2)
+                cleaned_up.append(True)
+
+        monkeypatch.setattr(McpManager, "_server_lifecycle", lifecycle)
+        config = {"probe": {"command": "true", "startup_timeout": 0.05}}
+        mgr = McpManager(config, verbose=False)
+        mgr.start()
+        mgr.close()
+        assert cleaned_up == [True]
+
     def test_list_tools_empty(self):
         mgr = McpManager({}, verbose=False)
         assert mgr.list_tools() == []

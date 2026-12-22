@@ -739,15 +739,11 @@ class McpManager:
         self._run_sync(_launch(), timeout=5)
 
         if not ready.wait(timeout=_startup_timeout(config)):
-            task = self._server_tasks.pop(name, None)
-            if task:
-                self._loop.call_soon_threadsafe(task.cancel)
-            self._shutdown_events.pop(name, None)
+            # close() still has to wait for the server process to stop.
+            self._loop.call_soon_threadsafe(self._server_tasks[name].cancel)
             raise TimeoutError(f"MCP server {name!r} startup timed out")
 
         if startup_error[0] is not None:
-            self._server_tasks.pop(name, None)
-            self._shutdown_events.pop(name, None)
             raise startup_error[0]
 
     async def _server_lifecycle(
