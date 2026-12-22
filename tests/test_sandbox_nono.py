@@ -390,6 +390,49 @@ class TestMaybeReexec:
         )
         assert "LITELLM_LOCAL_MODEL_COST_MAP" not in captured["env"]
 
+    def test_read_only_directories_are_granted(self, tmp_path, monkeypatch):
+        _clear_sandboxed(monkeypatch)
+        _mock_nono_script(tmp_path)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(sys, "argv", ["swival", "task"])
+        docs = tmp_path / "docs"
+        docs.mkdir()
+
+        captured = {}
+        monkeypatch.setattr(os, "execvpe", lambda f, a, e: captured.update(args=a))
+        maybe_reexec(
+            sandbox="nono",
+            base_dir=str(tmp_path),
+            add_dirs=[],
+            read_dirs=[str(docs)],
+        )
+        args = captured["args"]
+        granted = [args[i + 1] for i, arg in enumerate(args) if arg == "--read"]
+        assert str(docs.resolve()) in granted
+        assert str(docs.resolve()) not in [
+            args[i + 1] for i, arg in enumerate(args) if arg == "--allow"
+        ]
+
+    def test_directory_holding_the_nono_state_is_skipped(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """nono refuses to start when a grant covers its own state."""
+        _clear_sandboxed(monkeypatch)
+        _mock_nono_script(tmp_path)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "home" / "state"))
+        monkeypatch.setattr(sys, "argv", ["swival", "task"])
+        home = tmp_path / "home"
+        home.mkdir()
+
+        captured = {}
+        monkeypatch.setattr(os, "execvpe", lambda f, a, e: captured.update(args=a))
+        maybe_reexec(
+            sandbox="nono", base_dir=str(tmp_path), add_dirs=[], read_dirs=[str(home)]
+        )
+        assert str(home.resolve()) not in captured["args"]
+        assert "read-only access" in capsys.readouterr().err
+
     def test_does_not_chdir(self, tmp_path, monkeypatch):
         """nono enforces by path, so re-exec must not change the CWD."""
         _clear_sandboxed(monkeypatch)

@@ -8762,6 +8762,10 @@ def main():
         sandbox=args.sandbox,
         base_dir=str(Path(args.base_dir).resolve()),
         add_dirs=getattr(args, "add_dir", []) or [],
+        read_dirs=[
+            *(getattr(args, "add_dir_ro", None) or []),
+            *(getattr(args, "skills_dir", None) or []),
+        ],
         provider=args.provider,
         profile=args.nono_profile,
         rollback=args.nono_rollback,

@@ -14,7 +14,7 @@ The simplest way to use nono with Swival is the built-in sandbox mode:
 swival --sandbox nono "Refactor the auth module" --yolo
 ```
 
-This re-executes Swival inside `nono run` automatically. Your working directory and any `--add-dir` paths are granted read+write, the platform temporary directory is writable so tools can scratch, and the Python interpreter and install paths are granted read-only so the re-exec'd process can still import and run. Everything else on the filesystem is denied.
+This re-executes Swival inside `nono run` automatically. Your working directory and any `--add-dir` paths are granted read+write, `--add-dir-ro` and `--skills-dir` paths are granted read-only, the platform temporary directory is writable so tools can scratch, and the Python interpreter and install paths are granted read-only so the re-exec'd process can still import and run. Everything else on the filesystem is denied.
 
 See [Safety and Sandboxing](safety-and-sandboxing.md) for how nono fits alongside Swival's other safety layers.
 

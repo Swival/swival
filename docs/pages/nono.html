@@ -109,7 +109,7 @@ Network access is allowed by default, but you can block it or limit it to a list
 <p>The simplest way to use nono with Swival is the built-in sandbox mode:</p>
 <pre><code class="language-sh">swival --sandbox nono &quot;Refactor the auth module&quot; --yolo
 </code></pre>
-<p>This re-executes Swival inside <code>nono run</code> automatically. Your working directory and any <code>--add-dir</code> paths are granted read+write, the platform temporary directory is writable so tools can scratch, and the Python interpreter and install paths are granted read-only so the re-exec'd process can still import and run. Everything else on the filesystem is denied.</p>
+<p>This re-executes Swival inside <code>nono run</code> automatically. Your working directory and any <code>--add-dir</code> paths are granted read+write, <code>--add-dir-ro</code> and <code>--skills-dir</code> paths are granted read-only, the platform temporary directory is writable so tools can scratch, and the Python interpreter and install paths are granted read-only so the re-exec'd process can still import and run. Everything else on the filesystem is denied.</p>
 <p>See <a href="safety-and-sandboxing.html">Safety and Sandboxing</a> for how nono fits alongside Swival's other safety layers.</p>
 <p>The rest of this page covers how the integration works and the controls you can layer on top.</p>
 <h2 id="prerequisites">Prerequisites</h2>

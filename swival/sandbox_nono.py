@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import fmt
 from .report import ConfigError
 
 _NONO_ENV = "NONO_CAP_FILE"
@@ -375,11 +376,28 @@ def _absolutize_argv(argv: list[str]) -> list[str]:
     return result
 
 
+def _grantable_read_dirs(read_dirs: list[str] | None) -> list[str]:
+    """Drop the directories nono would refuse, because they hold its own state."""
+    state_home = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    state_root = (Path(state_home) / "nono").resolve()
+    grantable = []
+    for directory in read_dirs or []:
+        if state_root.is_relative_to(Path(directory).expanduser().resolve()):
+            fmt.warning(
+                f"nono can't give read-only access to {directory}, which contains "
+                "its own state. Pass the subdirectories you need instead."
+            )
+        else:
+            grantable.append(directory)
+    return grantable
+
+
 def maybe_reexec(
     *,
     sandbox: str,
     base_dir: str,
     add_dirs: list[str],
+    read_dirs: list[str] | None = None,
     provider: str | None = None,
     profile: str | None = None,
     rollback: bool = False,
@@ -421,7 +439,9 @@ def maybe_reexec(
         network_profile=network_profile,
         credential=credential,
         audit_integrity=audit_integrity,
-        read_dirs=_runtime_read_paths() + provider_credential_read_dirs(provider),
+        read_dirs=_runtime_read_paths()
+        + provider_credential_read_dirs(provider)
+        + _grantable_read_dirs(read_dirs),
         extra_allow_dirs=provider_state_dirs(provider),
         swival_argv=child_argv,
     )

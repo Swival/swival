@@ -70,6 +70,15 @@ def test_trace_dir_expands_the_home_directory(merged_args, monkeypatch, tmp_path
     assert merged_args('trace_dir = "~/t"').trace_dir == str(tmp_path / "t")
 
 
+def test_nono_gets_the_read_only_directories(merged_args, monkeypatch, tmp_path):
+    grants = {}
+    monkeypatch.setattr(
+        "swival.sandbox_nono.maybe_reexec", lambda **kwargs: grants.update(kwargs)
+    )
+    merged_args("", "--add-dir-ro", str(tmp_path), "--skills-dir", "/some/skills")
+    assert grants["read_dirs"] == [str(tmp_path), "/some/skills"]
+
+
 @pytest.fixture
 def run_cli(tmp_path, monkeypatch):
     """Run main() with a fake agent loop, and return the tools and settings it got."""
