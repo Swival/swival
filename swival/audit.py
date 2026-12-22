@@ -110,6 +110,14 @@ def _get_current_worker_slot() -> int | None:
     return getattr(_current_ui, "worker_slot", None)
 
 
+# The user can keep committing during an audit, so we can't just read HEAD.
+_audited_commits: dict[str, str] = {}  # base_dir -> commit
+
+
+def _audited_commit(base_dir: str) -> str:
+    return _audited_commits.get(base_dir, "HEAD")
+
+
 def _ui_info(ui: "AuditUI | None", msg: str) -> None:
     """Route an informational line through the audit UI when available."""
     target = ui if ui is not None else _get_current_ui()
@@ -359,7 +367,7 @@ class AuditRunState:
     # file whose evidence was head-truncated to fit the context window. A file
     # listed here was deep-reviewed on partial evidence.
     truncated_files: dict[str, int] = field(default_factory=dict)
-    # In-memory HEAD content cache (path -> content), never persisted. HEAD
+    # In-memory content cache (path -> content), never persisted. The commit
     # is fixed for the run, so entries never invalidate; concurrent duplicate
     # fills from worker threads are idempotent dict writes.
     _content_cache: dict[str, str] = field(
@@ -529,7 +537,7 @@ class AuditRunState:
 def _resolve_scope(base_dir: str, focus: list[str]) -> AuditScope:
     branch = _git(["branch", "--show-current"], base_dir) or "HEAD"
     commit = _git(["rev-parse", "HEAD"], base_dir)
-    raw = _git_raw(["ls-tree", "-r", "--name-only", "-z", "HEAD"], base_dir)
+    raw = _git_raw(["ls-tree", "-r", "--name-only", "-z", commit], base_dir)
     tracked = [p for p in raw.split("\0") if p]
 
     focus = _normalize_focus(focus)
@@ -621,9 +629,9 @@ def _dirty_worktree_warning(base_dir: str, scope: AuditScope) -> str | None:
 
 
 def _git_show(path: str, base_dir: str) -> str:
-    return _git_bytes(["show", f"HEAD:{path}"], base_dir, working_tree=False).decode(
-        errors="replace"
-    )
+    return _git_bytes(
+        ["show", f"{_audited_commit(base_dir)}:{path}"], base_dir, working_tree=False
+    ).decode(errors="replace")
 
 
 # ---------------------------------------------------------------------------
@@ -808,10 +816,12 @@ def _git_show_many(paths: list[str], base_dir: str) -> dict[str, str]:
         env=git_env,
     )
 
+    commit = _audited_commit(base_dir)
+
     def _writer():
         try:
             for p in safe_paths:
-                proc.stdin.write(f"HEAD:{p}\n".encode())
+                proc.stdin.write(f"{commit}:{p}\n".encode("utf-8", "surrogateescape"))
             proc.stdin.close()
         except BrokenPipeError:
             pass
@@ -894,7 +904,7 @@ def _load_file_contents(files: list[str], base_dir: str) -> dict[str, str]:
 def _cached_git_show(path: str, state: AuditRunState, base_dir: str) -> str:
     """``_git_show`` through the run-scoped content cache.
 
-    HEAD is fixed for the run, so a hit never goes stale. Raises
+    The commit is fixed for the run, so a hit never goes stale. Raises
     ``RuntimeError`` like ``_git_show`` when the path is unreadable.
     """
     cached = state._content_cache.get(path)
@@ -3899,7 +3909,7 @@ def _phase5_report(
 
 
 class _worktree(_Worktree):
-    """HEAD-based temporary worktree (shared implementation).
+    """Temporary worktree at the audited commit (shared implementation).
 
     Audit worktrees live under the command's own ``.swival/audit/<run-id>/``
     state directory, so stale leftovers from crashed runs are reclaimed even
@@ -3907,7 +3917,12 @@ class _worktree(_Worktree):
     """
 
     def __init__(self, base_dir: str, work_dir: Path):
-        super().__init__(base_dir, work_dir, reclaim_root=Path(base_dir) / ".swival")
+        super().__init__(
+            base_dir,
+            work_dir,
+            _audited_commit(base_dir),
+            reclaim_root=Path(base_dir) / ".swival",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -5121,6 +5136,7 @@ def _run_pipeline(
 ) -> str:
     """Drive phases 1-5 against a populated state, routing UI through ``ui``."""
     _set_current_ui(ui)
+    _audited_commits[base_dir] = state.scope.commit
     try:
         return _run_pipeline_body(
             state,
@@ -5135,6 +5151,7 @@ def _run_pipeline(
             selected_indexes=selected_indexes,
         )
     finally:
+        _audited_commits.pop(base_dir, None)
         _set_current_ui(None)
 
 

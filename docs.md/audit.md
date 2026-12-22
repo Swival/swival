@@ -286,6 +286,8 @@ audit reviews committed content at 64bed45a; 3 tracked file(s) differ from HEAD 
 
 The warning is informational; the run continues against HEAD. Commit your changes first if you want them reviewed.
 
+You can keep committing while the audit runs. It only looks at the commit it started from.
+
 Resumed runs skip the check, since their commit is already pinned and the warning fired at the original start.
 
 `/audit` has to be started from the root of the repository. To audit a single directory, pass it as a focus argument.

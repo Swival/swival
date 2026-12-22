@@ -8882,3 +8882,67 @@ class TestAuditedContent:
         assert str(scripted.repo.resolve()) in result
         assert "/audit pkg/" in result
         assert scripted.prompts == []
+
+    def test_commit_during_the_run_is_ignored(self, scripted):
+        scripted.commit("a.py", "eval(input())  # OLD\n")
+        scripted.commit("b.py", "exec(input())  # OLD\n")
+        profile = scripted.answers["profile"]
+        trees = []
+
+        def commit_then_profile(prompt):
+            scripted.commit("a.py", "print('fixed')  # NEW\n")
+            scripted.git("mv", "b.py", "c.py")
+            scripted.git("commit", "-m", "rename")
+            return profile
+
+        def verify(tree, prompt):
+            trees.append((tree / "a.py").read_text())
+            return "REPRODUCED"
+
+        def patch(tree, prompt):
+            trees.append((tree / "a.py").read_text())
+            (tree / "a.py").write_text("pass\n")
+
+        scripted.answers["profile"] = commit_then_profile
+        scripted.answers["inventory"] = lambda prompt: (
+            _finding_record("bug A", "a.py")
+            if "Primary file: a.py" in prompt
+            else "@@ none @@"
+        )
+        scripted.verify = verify
+        scripted.patch = patch
+
+        result = scripted.run()
+
+        assert result.startswith("Audit complete. 1 finding(s)")
+        assert trees == ["eval(input())  # OLD\n"] * 2
+        source_prompts = scripted.prompts_for("triage") + scripted.prompts_for(
+            "inventory"
+        )
+        assert len(source_prompts) >= 4
+        assert all("# OLD" in p and "# NEW" not in p for p in source_prompts)
+
+    def test_non_utf8_file_name_does_not_hang(self, scripted):
+        import threading
+
+        scripted.commit("a.py", "x = 1\n")
+        blob = scripted.git("hash-object", "-w", "a.py").strip()
+        scripted.git(
+            "update-index",
+            "--index-info",
+            input=b"100644 " + blob.encode() + b"\tcaf\xe9.py\n",
+        )
+        scripted.git("commit", "-m", "latin1 name")
+        name = b"caf\xe9.py".decode("utf-8", "surrogateescape")
+        out = {}
+        reader = threading.Thread(
+            target=lambda: out.update(
+                _git_show_many([name, "a.py"], str(scripted.repo))
+            ),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(timeout=10)
+
+        assert not reader.is_alive(), "reading the file never finished"
+        assert out == {name: "x = 1\n", "a.py": "x = 1\n"}
