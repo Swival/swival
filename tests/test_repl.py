@@ -3568,3 +3568,23 @@ class TestCommandsShareTheSessionSafeguards:
             self._execute(command, ctx)
         assert state.summaries == []
         assert state.turns_since_last == 0
+
+    def test_quick_shell_survives_output_that_is_not_utf8(self, tmp_path):
+        with plain_console() as buf:
+            result = self._execute(r"!! printf 'caf\351 ok\n'", self._ctx(tmp_path))
+        assert result.kind == "state_change"
+        assert "ok" in buf.getvalue()
+
+    def test_custom_command_survives_output_that_is_not_utf8(
+        self, tmp_path, monkeypatch
+    ):
+        from swival.agent import _repl_run_custom_command
+
+        script = tmp_path / "commands" / "latin"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nprintf 'caf\\351 ok\\n'\n")
+        script.chmod(0o755)
+        monkeypatch.setattr("swival.config.global_config_dir", lambda: tmp_path)
+        with plain_console():
+            _name, output, _path = _repl_run_custom_command("!latin", str(tmp_path))
+        assert output.endswith("ok")

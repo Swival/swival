@@ -13177,6 +13177,7 @@ def _repl_run_custom_command(
             [str(cmd_path), base_dir] + ([arg_string] if arg_string else []),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
             cwd=base_dir,
             env=env,
@@ -15927,6 +15928,7 @@ def _run_quick_shell(cmd: str, cwd: str) -> tuple[int, str]:
             shell=True,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
             cwd=cwd,
         )
