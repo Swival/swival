@@ -5625,6 +5625,26 @@ class TestAnthropicThinkingBlocks:
             _call_anthropic(history)
         assert [str(r["body"]).count("signature") for r in sent] == [2, 0, 0]
 
+    @pytest.mark.parametrize(
+        "status, message, expected",
+        [
+            (400, "prompt is too long: 250000 tokens > 200000 maximum", "overflow"),
+            (400, "something else is wrong", "error"),
+            (401, "invalid x-api-key", "error"),
+        ],
+    )
+    def test_failed_resend_is_counted(self, anthropic_wire, status, message, expected):
+        replies, sent = anthropic_wire
+        stale = "messages.1.content.0: Invalid `signature` in `thinking` block."
+        replies.append((400, {"error": {"message": stale}}))
+        replies.append((status, {"error": {"message": message}}))
+        with pytest.raises(agent.AgentError) as exc_info:
+            _call_anthropic(self._history())
+        overflow = isinstance(exc_info.value, agent.ContextOverflowError)
+        assert overflow is (expected == "overflow")
+        assert len(sent) == 2
+        assert exc_info.value._provider_retries == 1
+
     def test_estimate_counts_thinking_once(self):
         with_blocks = self._history()
         without = self._history()

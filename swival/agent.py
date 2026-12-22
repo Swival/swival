@@ -7051,8 +7051,15 @@ def call_llm(
                     "the conversation history changed, so Claude can't reuse its "
                     "earlier thinking; retrying without it"
                 )
-            response, retries = _send()
-            retries += 1 + _retries_from_exc(e)
+            earlier_retries = 1 + _retries_from_exc(e)
+            try:
+                response, retries = _send()
+            except Exception as resend_error:
+                resend_error._provider_retries = earlier_retries + _retries_from_exc(
+                    resend_error
+                )
+                raise
+            retries += earlier_retries
     except ContextOverflowError:
         raise  # already has _provider_retries from _completion_with_retry
     except litellm.BadRequestError as e:
