@@ -225,7 +225,7 @@ swival --commands none &quot;task&quot;
 <p>Subagents cannot prompt interactively. In ask mode, subagents can only run commands in buckets that are already approved — either pre-approved via <code>approved_buckets</code> in config, or runtime-persisted in <code>.swival/approved_buckets</code> from earlier interactive sessions.</p>
 <pre><code class="language-toml"># swival.toml — intentional pre-approvals (version-controllable)
 commands = &quot;ask&quot;
-approved_buckets = [&quot;ls&quot;, &quot;git status&quot;, &quot;python3 -m pytest&quot;]
+approved_buckets = [&quot;ls&quot;, &quot;git&quot;, &quot;python3 -m pytest&quot;]
 </code></pre>
 <h2 id="one-shot-command-dispatch">One-Shot Command Dispatch</h2>
 <p>In one-shot mode, <code>/</code> and <code>!</code> command dispatch is disabled by default. When input comes from a pipe, a file, or an upstream program, it may contain attacker-controlled content that starts with a slash or bang command. Executing that input as a command could run scripts from <code>~/.config/swival/commands/</code> or alter the agent's security posture (e.g. <code>/add-dir /</code>).</p>

@@ -161,7 +161,7 @@ Subagents cannot prompt interactively. In ask mode, subagents can only run comma
 ```toml
 # swival.toml — intentional pre-approvals (version-controllable)
 commands = "ask"
-approved_buckets = ["ls", "git status", "python3 -m pytest"]
+approved_buckets = ["ls", "git", "python3 -m pytest"]
 ```
 
 ## One-Shot Command Dispatch
