@@ -5,7 +5,9 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from swival.cache import LLMCache, _reconstruct_message
+import pytest
+
+from swival.cache import LLMCache, _reconstruct_message, open_cache
 
 
 def _mock_llm_response(content):
@@ -220,6 +222,131 @@ class TestCacheHitMiss:
         assert tc["function"]["name"] == "read_file"
         assert tc["id"] == "call_123"
         cache.close()
+
+
+def _old_db(path):
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE cache (key TEXT PRIMARY KEY, request TEXT NOT NULL, "
+        "response TEXT NOT NULL, model TEXT NOT NULL, created TEXT NOT NULL)"
+    )
+    conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.executemany(
+        "INSERT INTO cache VALUES (?, ?, '{}', 'm', 'now')",
+        [(str(i), "secret-key" + "x" * 3000) for i in range(50)],
+    )
+    conn.commit()
+    return conn
+
+
+def _holds_secret(tmp_path):
+    return any(b"secret-key" in p.read_bytes() for p in tmp_path.glob("cache.db*"))
+
+
+class _Connection(sqlite3.Connection):
+    """Records statements, and doesn't wait for locks."""
+
+    statements: list[str] = []
+
+    def execute(self, sql, *args):
+        self.statements.append(sql)
+        if sql.startswith("PRAGMA busy_timeout"):
+            sql = "PRAGMA busy_timeout=0"
+        return super().execute(sql, *args)
+
+
+@pytest.fixture
+def statements(monkeypatch):
+    connect = sqlite3.connect
+    monkeypatch.setattr(_Connection, "statements", [])
+    monkeypatch.setattr(
+        "swival.cache.sqlite3.connect",
+        lambda *args, **kwargs: connect(*args, **{"factory": _Connection, **kwargs}),
+    )
+    return _Connection.statements
+
+
+class TestOldRequestCleanup:
+    def test_interrupted_before_vacuum(self, tmp_path):
+        conn = _old_db(tmp_path / "cache.db")
+        conn.execute("ALTER TABLE cache DROP COLUMN request")
+        conn.close()
+        assert _holds_secret(tmp_path)
+        open_cache(str(tmp_path), str(tmp_path)).close()
+        assert not _holds_secret(tmp_path)
+
+    def test_failed_vacuum_is_tried_again(self, tmp_path, monkeypatch, statements):
+        _old_db(tmp_path / "cache.db").close()
+
+        def fail(conn, sql, *args):
+            if sql == "VACUUM":
+                raise sqlite3.OperationalError("database is locked")
+            return sqlite3.Connection.execute(conn, sql, *args)
+
+        with monkeypatch.context() as m:
+            m.setattr(_Connection, "execute", fail)
+            open_cache(str(tmp_path), str(tmp_path)).close()
+        assert _holds_secret(tmp_path)
+        open_cache(str(tmp_path), str(tmp_path)).close()
+        assert not _holds_secret(tmp_path)
+
+    def test_runs_only_once(self, tmp_path, statements):
+        _old_db(tmp_path / "cache.db").close()
+        open_cache(str(tmp_path), str(tmp_path)).close()
+        assert statements.count("VACUUM") == 1
+        open_cache(str(tmp_path), str(tmp_path)).close()
+        assert statements.count("VACUUM") == 1
+
+    def test_new_database_is_not_vacuumed(self, tmp_path, statements):
+        for _ in range(2):
+            cache = open_cache(str(tmp_path), str(tmp_path))
+            cache.put({"model": "m"}, {"content": "x"}, "stop")
+            cache.close()
+        assert "VACUUM" not in statements
+
+    def test_another_process_drops_the_column_first(
+        self, tmp_path, monkeypatch, statements
+    ):
+        db = tmp_path / "cache.db"
+        _old_db(db).close()
+        other = sqlite3.connect(db, timeout=0, factory=sqlite3.Connection)
+
+        def execute(conn, sql, *args):
+            result = sqlite3.Connection.execute(conn, sql, *args)
+            if sql.startswith("PRAGMA table_info"):
+                try:
+                    other.execute("ALTER TABLE cache DROP COLUMN request")
+                except sqlite3.OperationalError as e:
+                    assert "locked" in str(e)
+            return result
+
+        monkeypatch.setattr(_Connection, "execute", execute)
+        open_cache(str(tmp_path), str(tmp_path)).close()
+        other.close()
+        assert not _holds_secret(tmp_path)
+
+    def test_busy_database_that_is_not_in_wal_mode(self, tmp_path, statements):
+        other = _old_db(tmp_path / "cache.db")
+        other.execute("PRAGMA journal_mode=DELETE")
+        other.execute("BEGIN IMMEDIATE")
+        cache = open_cache(str(tmp_path), str(tmp_path))
+        assert cache.get({"model": "m"}) is None
+        cache.close()
+        other.close()
+
+    def test_busy_database(self, tmp_path, statements):
+        other = _old_db(tmp_path / "cache.db")
+        other.execute("BEGIN IMMEDIATE")
+        cache = open_cache(str(tmp_path), str(tmp_path))
+        assert cache.get({"model": "m"}) is None
+        other.rollback()
+        other.close()
+
+        cache.put({"model": "m"}, {"content": "x"}, "stop")
+        assert cache.get({"model": "m"}) == ({"content": "x"}, "stop")
+        cache.close()
+        assert not _holds_secret(tmp_path)
 
 
 # ===========================================================================

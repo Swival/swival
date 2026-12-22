@@ -7,8 +7,25 @@ requests return cached responses without contacting the LLM.
 import hashlib
 import json
 import sqlite3
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS cache (
+        key      TEXT PRIMARY KEY,
+        response TEXT NOT NULL,
+        model    TEXT NOT NULL,
+        created  TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+"""
+
+_CLEAN_VERSION = 1  # user_version of a file without any trace of old requests
 
 
 class LLMCache:
@@ -33,28 +50,46 @@ class LLMCache:
         """Create tables if needed and open the connection."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS cache (
-                key      TEXT PRIMARY KEY,
-                response TEXT NOT NULL,
-                model    TEXT NOT NULL,
-                created  TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS meta (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            """
-        )
-        columns = self._conn.execute("PRAGMA table_info(cache)").fetchall()
-        if any(column[1] == "request" for column in columns):
-            # Older versions stored the whole request, API key included.
-            self._conn.execute("ALTER TABLE cache DROP COLUMN request")
+        # This fails when another process has a lock, but the cache works without it.
+        with suppress(sqlite3.OperationalError):
+            self._conn.execute("PRAGMA journal_mode=WAL")
+        is_new = not self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'cache'"
+        ).fetchone()
+        if is_new:
+            self._conn.executescript(
+                f"BEGIN IMMEDIATE; {_SCHEMA} "
+                f"PRAGMA user_version = {_CLEAN_VERSION}; COMMIT;"
+            )
+            return
+        self._conn.executescript(_SCHEMA)
+        if self._user_version() < _CLEAN_VERSION:
+            self._remove_old_requests()
+
+    def _user_version(self) -> int:
+        return self._conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def _remove_old_requests(self) -> None:
+        """Older versions stored the whole request, API key included.
+
+        If the database is busy, the next open() tries again.
+        """
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            columns = self._conn.execute("PRAGMA table_info(cache)").fetchall()
+            if any(column[1] == "request" for column in columns):
+                self._conn.execute("ALTER TABLE cache DROP COLUMN request")
+            already_clean = self._user_version() >= _CLEAN_VERSION
+            self._conn.commit()
+            if already_clean:
+                return
+            # The dropped data stays in the file until VACUUM rewrites it.
             self._conn.execute("VACUUM")
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._conn.execute(f"PRAGMA user_version = {_CLEAN_VERSION}")
+        except sqlite3.OperationalError:
+            self._conn.rollback()
 
     def close(self) -> None:
         """Close the database connection (idempotent)."""
@@ -98,11 +133,18 @@ class LLMCache:
         )
         model = completion_kwargs.get("model", "unknown")
         now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
+        insert = (
             "INSERT OR REPLACE INTO cache (key, response, model, created) "
-            "VALUES (?, ?, ?, ?)",
-            (key, response_json, model, now),
+            "VALUES (?, ?, ?, ?)"
         )
+        row = (key, response_json, model, now)
+        try:
+            self._conn.execute(insert, row)
+        except sqlite3.IntegrityError:
+            # open() couldn't remove the old "request" column because the database was busy.
+            self._conn.rollback()
+            self._remove_old_requests()
+            self._conn.execute(insert, row)
         self._conn.commit()
 
     @staticmethod
