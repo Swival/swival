@@ -238,7 +238,8 @@ def write_trace(
         return
 
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    # Models sometimes send half an emoji, which can't be written as UTF-8.
+    with open(path, "w", encoding="utf-8", errors="replace") as f:
         for line in lines:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
 

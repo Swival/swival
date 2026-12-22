@@ -1105,3 +1105,33 @@ def test_exit_code_shares_the_child_call_line(tmp_path):
     )
     (side,) = [ln for ln in lines if ln.get("isSidechain")]
     assert json.loads(side["content"]) == {"childToolCalls": child_calls, "exitCode": 0}
+
+
+def test_lone_surrogate_in_tool_arguments(tmp_path):
+    messages = [
+        {"role": "user", "content": "write the regex"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": r'{"content": "re = /[\ud83d]/"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "assistant", "content": "done"},
+    ]
+    write_trace_to_dir(
+        messages, trace_dir=str(tmp_path), base_dir="/tmp", model="m", session_id="s"
+    )
+
+    lines = _read_lines(tmp_path / "s.jsonl")
+    (call,) = lines[1]["message"]["content"]
+    assert call["input"] == {"content": "re = /[?]/"}
+    assert lines[3]["message"]["content"] == [{"type": "text", "text": "done"}]
