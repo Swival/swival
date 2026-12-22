@@ -390,6 +390,38 @@ class TestSubagentManager:
         result = mgr.spawn(task="after release")
         assert "ready" in result.lower()
 
+    @staticmethod
+    def _finish_immediately(monkeypatch):
+        def mock_thread_fn(handle, template, tools, task, *args, **kwargs):
+            handle.result = f"result of {task}"
+            handle.done.set()
+            args[-2].release()
+
+        monkeypatch.setattr("swival.subagent._subagent_thread_fn", mock_thread_fn)
+
+    def test_results_wait_until_they_are_collected(self, monkeypatch):
+        mgr = self._make_manager()
+        self._finish_immediately(monkeypatch)
+
+        for i in range(1, 21):
+            mgr.spawn(task=f"task {i}")
+            mgr._handles[f"sub_{i}"].done.wait(5)
+            mgr.poll()
+        mgr.cancel("sub_1")
+
+        for i in range(1, 21):
+            assert mgr.collect(f"sub_{i}", timeout=5) == f"result of task {i}"
+
+    def test_collected_results_do_not_pile_up(self, monkeypatch):
+        mgr = self._make_manager()
+        self._finish_immediately(monkeypatch)
+
+        for i in range(1, 61):
+            mgr.spawn(task=f"task {i}")
+            mgr.collect(f"sub_{i}", timeout=5)
+
+        assert len(mgr._handles) <= 17
+
     def test_fresh_copy_full_capacity(self, monkeypatch):
         """fresh_copy() starts with all capacity slots available."""
         mgr = self._make_manager()

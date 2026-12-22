@@ -181,6 +181,7 @@ class SubagentHandle:
     error: str | None = None
     exhausted: bool = False
     cancelled: bool = False
+    collected: bool = False  # the parent got the result, so we can forget it
     cancel_flag: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -296,7 +297,7 @@ class SubagentManager:
         with self._lock:
             if len(self._handles) > _MAX_CONCURRENT * 4:
                 self._handles = {
-                    k: v for k, v in self._handles.items() if not v.done.is_set()
+                    k: v for k, v in self._handles.items() if not v.collected
                 }
             self._counter += 1
             sid = f"sub_{self._counter}"
@@ -367,6 +368,7 @@ class SubagentManager:
         wait_error = self._wait_for(handle, t)
         if wait_error is not None:
             return wait_error
+        handle.collected = True
         if handle.error:
             return handle.error
         if handle.cancelled and handle.result is None:
