@@ -377,6 +377,53 @@ class TestOverflowAfterImageInjection:
                 assert "dropped during context compaction" not in content
 
 
+class TestProactiveCompactionKeepsNewImage:
+    def _requests(self, tmp_path, history):
+        from tests.conftest import build_loop_kwargs, make_message
+
+        seen = []
+
+        def fake_call_llm(base_url, model, messages, *args, **kwargs):
+            seen.append([m for m in messages if isinstance(m.get("content"), list)])
+            return make_message(content="done"), "stop"
+
+        kwargs = build_loop_kwargs(tmp_path) | {
+            "context_length": 16000,
+            "max_output_tokens": 1000,
+        }
+        with patch("swival.agent.call_llm", side_effect=fake_call_llm):
+            agent.run_agent_loop(history, [], **kwargs)
+        return seen
+
+    def _image(self):
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is this?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}},
+            ],
+        }
+
+    def test_new_image_reaches_the_model(self, tmp_path):
+        history = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "word " * 12000},
+            {"role": "assistant", "content": "ok"},
+            self._image(),
+        ]
+        assert [len(images) for images in self._requests(tmp_path, history)] == [1]
+
+    def test_image_already_answered_is_still_removed(self, tmp_path):
+        history = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "word " * 12000},
+            self._image(),
+            {"role": "assistant", "content": "a cat"},
+            {"role": "user", "content": "thanks"},
+        ]
+        assert [len(images) for images in self._requests(tmp_path, history)] == [0]
+
+
 class TestCompactionImageStripping:
     def test_strip_image_content(self):
         messages = [

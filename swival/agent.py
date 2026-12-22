@@ -2422,8 +2422,13 @@ def compact_messages(messages: list) -> list:
 
     Uses per-tool structured summaries (via ``compact_tool_result``) instead of
     a blanket character-count truncation.
+
+    Images are removed too, except the ones the model hasn't seen yet.
     """
-    _strip_image_content(messages, note=" [image data removed during compaction]")
+    _strip_image_content(
+        messages[: _last_assistant_index(messages) + 1],
+        note=" [image data removed during compaction]",
+    )
     turns = group_into_turns(messages)
     # Skip the most recent 2 turns
     cutoff = max(0, len(turns) - 2)
