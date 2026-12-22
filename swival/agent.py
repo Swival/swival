@@ -3878,6 +3878,10 @@ class CompactionState:
         self.turns_since_last: int = 0
         self.checkpoint_interval: int = checkpoint_interval
 
+    def reset(self) -> None:
+        self.summaries.clear()
+        self.turns_since_last = 0
+
     def maybe_checkpoint(
         self,
         messages,
@@ -15063,6 +15067,7 @@ def _repl_clear(
     continue_base_dir: str | None = None,
     deferred_tools: DeferredTools | None = None,
     review_state: ReviewState | None = None,
+    compaction_state: CompactionState | None = None,
 ) -> str:
     """Clear conversation history, keeping only the leading system messages."""
     leading = _leading_system(messages)
@@ -15091,6 +15096,9 @@ def _repl_clear(
 
     if review_state is not None:
         review_state.reset()
+
+    if compaction_state is not None:
+        compaction_state.reset()
 
     if loop_registry is not None:
         cancelled = loop_registry.reset()
@@ -16055,6 +16063,7 @@ def execute_input(
                 continue_base_dir=ctx.base_dir if ctx.continue_here else None,
                 deferred_tools=ctx.loop_kwargs.get("deferred_tools"),
                 review_state=ctx.review,
+                compaction_state=ctx.loop_kwargs.get("compaction_state"),
             )
             _teardown_goal(ctx)
             ctx.last_answer = None
@@ -16454,6 +16463,7 @@ def _run_init_passes(cmd_arg: str, ctx: InputContext) -> StepResult:
             loop_registry=ctx.loop_registry,
             deferred_tools=ctx.loop_kwargs.get("deferred_tools"),
             review_state=ctx.review,
+            compaction_state=ctx.loop_kwargs.get("compaction_state"),
         )
     )
     _teardown_goal(ctx)

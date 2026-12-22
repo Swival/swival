@@ -3557,3 +3557,14 @@ class TestCommandsShareTheSessionSafeguards:
             self._execute("/restore", ctx)
         assert calls == [("my-filter", "summary")]
         assert self.TOKEN not in str(completion.call_args.kwargs["messages"])
+
+    @pytest.mark.parametrize("command", ["/clear", "/new", "/init"])
+    def test_checkpoints_do_not_outlive_the_conversation(self, tmp_path, command):
+        state = CompactionState()
+        state.summaries = ["summary of the old conversation"]
+        state.turns_since_last = 7
+        ctx = self._ctx(tmp_path, compaction_state=state)
+        with patch("swival.agent.run_agent_loop", return_value=(None, True)):
+            self._execute(command, ctx)
+        assert state.summaries == []
+        assert state.turns_since_last == 0
