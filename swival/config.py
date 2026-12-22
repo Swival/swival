@@ -1231,9 +1231,14 @@ def apply_config_to_args(args: argparse.Namespace, config: dict) -> None:
             args.no_encrypt_secrets = not enc_val
 
     # Apply all other config keys
-    _SKIP_KEYS = {"color", "encrypt_secrets"}
+    skip_keys = {"color", "encrypt_secrets"}
+    # These flags contradict a setting that has another name.
+    if not _is_unset("no_subagents"):
+        skip_keys.add("subagents")
+    if not _is_unset("system_prompt"):
+        skip_keys.add("no_system_prompt")
     for key, value in config.items():
-        if key in _SKIP_KEYS:
+        if key in skip_keys:
             continue
 
         dest = _CONFIG_TO_ARGPARSE.get(key, key)

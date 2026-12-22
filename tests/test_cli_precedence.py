@@ -9,6 +9,59 @@ from swival import agent
 
 
 @pytest.fixture
+def merged_args(tmp_path, monkeypatch):
+    """Run the real main() up to the point where the agent would start."""
+
+    def _run(config, *argv):
+        (tmp_path / "swival.toml").write_text(config, encoding="utf-8")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setenv("SWIVAL_SKIP_ONBOARDING", "1")
+        monkeypatch.setattr(
+            sys, "argv", ["swival", "--base-dir", str(tmp_path), *argv, "task"]
+        )
+        seen = []
+
+        def fake_run_main(args, report, _write_report, parser):
+            seen.append(args)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(agent, "_run_main", fake_run_main)
+        with pytest.raises(SystemExit) as exit_info:
+            agent.main()
+        assert exit_info.value.code == 0
+        return seen[0]
+
+    return _run
+
+
+@pytest.mark.parametrize(
+    "config, flags, expected",
+    [
+        ("subagents = true", [], {"subagents": True}),
+        ("subagents = true", ["--no-subagents"], {"no_subagents": True}),
+        ("subagents = false", ["--subagents"], {"subagents": True}),
+        ("no_system_prompt = true", [], {"no_system_prompt": True}),
+        (
+            "no_system_prompt = true",
+            ["--system-prompt", "Hi"],
+            {"system_prompt": "Hi", "no_system_prompt": False},
+        ),
+        ('system_prompt = "Hi"', ["--no-system-prompt"], {"no_system_prompt": True}),
+    ],
+)
+def test_flags_win_over_the_config(merged_args, config, flags, expected):
+    args = vars(merged_args(config, *flags))
+    assert {key: args[key] for key in expected} == expected
+
+
+def test_no_subagents_reaches_the_session(merged_args, tmp_path):
+    from swival.config import args_to_session_kwargs
+
+    args = merged_args("subagents = true", "--no-subagents")
+    assert args_to_session_kwargs(args, str(tmp_path))["subagents"] is False
+
+
+@pytest.fixture
 def run_cli(tmp_path, monkeypatch):
     """Run main() with a fake agent loop, and return the tools and settings it got."""
 
