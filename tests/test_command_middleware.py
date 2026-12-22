@@ -123,6 +123,31 @@ class TestRunCommandMiddleware:
         assert result.action == "allow"
         assert result.warning is not None
 
+    @pytest.mark.parametrize(
+        "code, action, warns",
+        [
+            (r"sys.stdout.buffer.write(b'caf\xe9')", "allow", True),
+            (
+                r"sys.stderr.buffer.write(b'caf\xe9'); print('{\"action\": \"deny\"}')",
+                "deny",
+                False,
+            ),
+        ],
+    )
+    def test_non_utf8_output(self, tmp_path, code, action, warns):
+        script = tmp_path / "middleware.py"
+        script.write_text(f"import sys\n{code}\n")
+        result = run_command_middleware(
+            f"{sys.executable} {script}",
+            tool_name="run_command",
+            normalized=_normalized(),
+            base_dir=str(tmp_path),
+            timeout=30,
+            is_subagent=False,
+        )
+        assert result.action == action
+        assert bool(result.warning) is warns
+
     def test_missing_executable_fails_open(self, tmp_path):
         result = run_command_middleware(
             "/nonexistent/binary",

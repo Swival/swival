@@ -194,6 +194,27 @@ json.dump({"messages": payload["messages"]}, sys.stdout)
             run_llm_filter("/nonexistent/filter-xyz-123", _msgs(), "m", "generic")
 
 
+class TestNonUtf8Output:
+    def test_stdout_blocks_the_request(self, tmp_path):
+        script = _make_script(
+            tmp_path, "latin.py", r"sys.stdout.buffer.write(b'\xff\xfe')"
+        )
+        with pytest.raises(FilterError, match="UTF-8"):
+            run_llm_filter(script, _msgs(), "m", "p")
+
+    def test_stderr_does_not_matter(self, tmp_path):
+        script = _make_script(
+            tmp_path,
+            "latin.py",
+            r"""
+sys.stderr.buffer.write(b"caf\xe9")
+json.dump({"messages": json.load(sys.stdin)["messages"]}, sys.stdout)
+""",
+        )
+        result = run_llm_filter(script, _msgs(), "m", "p")
+        assert result[1]["content"] == _msgs()[1]["content"]
+
+
 class TestCallLlmFilterIntegration:
     """Test that the filter is wired correctly into call_llm."""
 

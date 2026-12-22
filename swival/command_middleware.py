@@ -57,9 +57,8 @@ def run_command_middleware(
     try:
         proc = subprocess.run(
             argv,
-            input=json.dumps(payload),
+            input=json.dumps(payload).encode(),
             capture_output=True,
-            text=True,
             timeout=10,
             env=child_env(),
         )
@@ -88,9 +87,13 @@ def run_command_middleware(
             ),
         )
 
-    raw = proc.stdout.strip()
     try:
-        response = json.loads(raw)
+        response = json.loads(proc.stdout.decode())
+    except UnicodeDecodeError as e:
+        return MiddlewareResult(
+            action="allow",
+            warning=f"command_middleware: output is not UTF-8: {e}",
+        )
     except json.JSONDecodeError as e:
         return MiddlewareResult(
             action="allow",

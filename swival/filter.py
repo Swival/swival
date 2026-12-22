@@ -125,9 +125,8 @@ def run_llm_filter(
     try:
         result = subprocess.run(
             parts,
-            input=input_json,
+            input=input_json.encode(),
             capture_output=True,
-            text=True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -138,13 +137,15 @@ def run_llm_filter(
         raise FilterError(f"filter command failed to start: {e}")
 
     if result.stderr:
-        fmt.raw_stderr(result.stderr)
+        fmt.raw_stderr(result.stderr.decode(errors="replace"))
 
     if result.returncode != 0:
         raise FilterError(f"filter exited with code {result.returncode}: {llm_filter}")
 
     try:
-        output = json.loads(result.stdout)
+        output = json.loads(result.stdout.decode())
+    except UnicodeDecodeError as e:
+        raise FilterError(f"filter output must be UTF-8: {e}")
     except (json.JSONDecodeError, ValueError) as e:
         raise FilterError(f"filter returned invalid JSON: {e}")
 
