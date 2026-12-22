@@ -630,6 +630,8 @@ def run_bounded_batch(
     A raised exception becomes a failed :class:`BatchItemResult` instead of
     propagating, and cancellation marks not-yet-started items as failed
     rather than running them.
+
+    Ctrl+C drops the queued items, and sets ``cancel_flag`` so that the running ones can stop early.
     """
 
     def _one(item) -> BatchItemResult:
@@ -642,4 +644,10 @@ def run_bounded_batch(
 
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
         futures = [pool.submit(_one, item) for item in items]
-        return [future.result() for future in futures]
+        try:
+            return [future.result() for future in futures]
+        except BaseException:
+            if cancel_flag is not None:
+                cancel_flag.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise

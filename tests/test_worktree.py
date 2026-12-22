@@ -7,6 +7,7 @@ import shlex
 import stat
 import subprocess
 import threading
+import time
 import types
 
 import pytest
@@ -478,6 +479,33 @@ class TestRunBoundedBatch:
             lambda x: x, [1, 2], max_workers=1, cancel_flag=flag
         )
         assert all(not r.ok and r.error == "cancelled" for r in results)
+
+    def test_interrupt_drops_queued_items(self):
+        started = []
+
+        def work(item):
+            started.append(item)
+            if item == 0:
+                raise KeyboardInterrupt
+            time.sleep(0.3)
+
+        with pytest.raises(KeyboardInterrupt):
+            run_bounded_batch(work, list(range(6)), max_workers=1)
+        assert len(started) <= 2
+
+    def test_interrupt_sets_the_cancel_flag(self):
+        flag = threading.Event()
+        seen = []
+
+        def work(item):
+            if item == 0:
+                raise KeyboardInterrupt
+            seen.append(flag.wait(timeout=5))
+
+        with pytest.raises(KeyboardInterrupt):
+            run_bounded_batch(work, [0, 1], max_workers=2, cancel_flag=flag)
+        assert flag.is_set()
+        assert seen in ([], [True])
 
 
 class TestHandleToolCallPolicy:

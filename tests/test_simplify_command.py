@@ -6,6 +6,8 @@ import contextlib
 import threading
 import types
 
+import pytest
+
 from swival.simplify import (
     _REVIEW_ROLES,
     _REVIEWER_SYSTEM,
@@ -168,3 +170,45 @@ def test_reports_are_bounded_without_requiring_a_schema():
     assert "[report truncated]" in prompt
     assert "candidates" not in prompt
     assert "candidate_id" not in prompt
+
+
+def test_interrupt_stops_the_other_reviewers(monkeypatch, tmp_path):
+    import time
+
+    stopped = []
+
+    def fake_loop(messages, tools, **kwargs):
+        role = _role_from_messages(messages)
+        if role == "local":
+            raise KeyboardInterrupt
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            flag = kwargs.get("cancel_flag")
+            if flag is not None and flag.is_set():
+                stopped.append(role)
+                break
+            time.sleep(0.01)
+        return "report", False
+
+    monkeypatch.setattr("swival.agent.run_agent_loop", fake_loop)
+
+    with pytest.raises(KeyboardInterrupt):
+        prepare_simplify_prompt("", _ctx(tmp_path))
+
+    assert sorted(stopped) == ["contracts", "reuse"]
+
+
+def test_reviewers_still_see_the_session_cancel_flag(monkeypatch, tmp_path):
+    ctx = _ctx(tmp_path)
+    ctx.loop_kwargs["cancel_flag"] = threading.Event()
+    seen = []
+
+    def fake_loop(messages, tools, **kwargs):
+        ctx.loop_kwargs["cancel_flag"].set()
+        seen.append(kwargs["cancel_flag"].is_set())
+        return "report", False
+
+    monkeypatch.setattr("swival.agent.run_agent_loop", fake_loop)
+    prepare_simplify_prompt("", ctx)
+
+    assert seen and all(seen)

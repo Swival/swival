@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from . import fmt
 from .a2a_types import EVENT_STATUS_UPDATE, EVENT_TOOL_START
+from .subagent import _CompositeCancelFlag
 from .worktree import (
     READ_ONLY_AGENT_TOOLS,
     ToolPolicy,
@@ -184,6 +185,10 @@ def prepare_simplify_prompt(cmd_arg: str, ctx: "InputContext") -> str:
     tools = filter_tool_schemas(ctx.tools, READ_ONLY_AGENT_TOOLS)
     policy = ToolPolicy(allowed_tools=READ_ONLY_AGENT_TOOLS)
     roles = list(_REVIEW_ROLES)
+    # Ctrl+C only reaches the main thread, so this is how the reviewers know they have to stop.
+    cancel_flag = _CompositeCancelFlag(
+        ctx.loop_kwargs.get("cancel_flag"), threading.Event()
+    )
 
     fmt.info("simplify: running three read-only reviewers in parallel")
     with fmt.step_spinner("simplify: reviewers inspecting the workspace") as update:
@@ -199,7 +204,7 @@ def prepare_simplify_prompt(cmd_arg: str, ctx: "InputContext") -> str:
                 ctx.base_dir,
                 max_turns=_REVIEW_MAX_TURNS,
                 tool_policy=policy,
-                cancel_flag=ctx.loop_kwargs.get("cancel_flag"),
+                cancel_flag=cancel_flag,
                 event_callback=board.watcher(role),
             )
             started = time.monotonic()
@@ -220,7 +225,9 @@ def prepare_simplify_prompt(cmd_arg: str, ctx: "InputContext") -> str:
             )
             return report
 
-        results = run_bounded_batch(_run_reviewer, roles, max_workers=len(roles))
+        results = run_bounded_batch(
+            _run_reviewer, roles, max_workers=len(roles), cancel_flag=cancel_flag
+        )
 
     reports = {}
     for role, result in zip(roles, results):
