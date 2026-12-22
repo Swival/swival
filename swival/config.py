@@ -580,6 +580,10 @@ def _load_single(path: Path, label: str) -> dict:
             config = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{label}: invalid TOML: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ConfigError(
+            f"{label}: the file is not UTF-8, save it with that encoding: {e}"
+        ) from e
 
     # Extract nested tables before flat-key validation
     mcp_servers = config.pop("mcp_servers", None)

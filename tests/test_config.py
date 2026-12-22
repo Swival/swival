@@ -134,6 +134,13 @@ class TestLoadConfig:
         with pytest.raises(ConfigError, match="invalid TOML"):
             load_config(tmp_path)
 
+    def test_file_that_is_not_utf8(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
+        path = tmp_path / "swival.toml"
+        path.write_bytes(b'system_prompt = "caf\xe9"\n')
+        with pytest.raises(ConfigError, match="swival.toml.*UTF-8"):
+            load_config(tmp_path)
+
     @pytest.mark.parametrize("key", ["aws_profile", "user_agent"])
     def test_provider_settings_reach_the_session(self, tmp_path, key):
         args = argparse.Namespace(**{key: "work"})
