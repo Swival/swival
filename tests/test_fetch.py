@@ -1034,3 +1034,16 @@ class TestUrlQuoting:
         assert result.startswith("error:")
         assert "private/internal" in result
         assert requested == list(targets)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("<table><tr><th>Port</th><th>Max</th></tr></table>", "Port Max"),
+        ("<table><tr><td>80<td>443</table>", "80 443"),
+        ("<p>Phone</p>Made by AT&T", "Phone\nMade by AT&T"),
+        ("<p>shown</p><script>evil() && x", "shown"),
+    ],
+)
+def test_text_extraction(source, expected):
+    assert _html_to_text(source).strip() == expected

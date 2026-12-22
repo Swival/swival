@@ -77,6 +77,8 @@ _BLOCK_TAGS = frozenset(
     }
 )
 
+_CELL_TAGS = frozenset({"td", "th"})
+
 # Tags whose content should be skipped entirely
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg"})
 
@@ -110,6 +112,9 @@ class _TextExtractor(html.parser.HTMLParser):
             self._skip_depth += 1
         elif tag in _BLOCK_TAGS and self._skip_depth == 0:
             self._parts.append("\n")
+        elif tag in _CELL_TAGS and self._skip_depth == 0:
+            if self._parts and not self._parts[-1].endswith("\n"):
+                self._parts.append(" ")
 
     def handle_endtag(self, tag: str):
         if tag in _SKIP_TAGS:
@@ -142,6 +147,7 @@ def _html_to_text(body: str) -> str:
     """Convert HTML to plain text."""
     parser = _TextExtractor()
     parser.feed(body)
+    parser.close()
     return parser.get_text()
 
 
