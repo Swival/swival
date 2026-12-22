@@ -5,6 +5,7 @@ import html.parser
 import ipaddress
 import re
 import socket
+import string
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -165,6 +166,15 @@ def _unwrap_nat64(
     return addr
 
 
+def _quote_url(url: str) -> str:
+    """Encode the spaces and accents after the host, which urllib refuses."""
+    url = url.strip()
+    m = re.match(r"[^:/?#]+://[^/?#]*", url)
+    if m is None:
+        return url
+    return m.group() + urllib.parse.quote(url[m.end() :], safe=string.punctuation)
+
+
 def _check_url_safety(url: str) -> str | None:
     """Return an error string if the URL has a bad scheme or targets a private address, else None."""
     parsed = urllib.parse.urlparse(url)
@@ -259,6 +269,7 @@ def _fetch(
     opener = urllib.request.build_opener(_NoRedirectHandler)
 
     for _ in range(MAX_REDIRECTS + 1):
+        current_url = _quote_url(current_url)
         err = _check_url_safety(current_url)
         if err:
             return _err(current_url, err)

@@ -2,6 +2,7 @@
 
 import http.client
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -919,3 +920,75 @@ class TestDispatchWiring:
 
         names = [t["function"]["name"] for t in TOOLS]
         assert "fetch_url" in names
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    """Serve one canned response and record the URLs requested."""
+    state = SimpleNamespace(response=_make_response(b"<p>ok</p>"), urls=[])
+
+    def open_url(req, timeout=None):
+        state.urls.append(req.full_url)
+        return state.response
+
+    opener = MagicMock()
+    opener.open.side_effect = open_url
+    monkeypatch.setattr("swival.fetch.urllib.request.build_opener", lambda *a: opener)
+    monkeypatch.setattr(
+        "swival.fetch.socket.getaddrinfo",
+        lambda *a: [(2, 1, 0, "", ("93.184.216.34", 0))],
+    )
+    return state
+
+
+class TestUrlQuoting:
+    @pytest.mark.parametrize(
+        "url, requested",
+        [
+            ("http://example.com/caf\u00e9", "http://example.com/caf%C3%A9"),
+            ("http://example.com/a b", "http://example.com/a%20b"),
+            (
+                "http://example.com?q=\u00e9 \u4e16",
+                "http://example.com?q=%C3%A9%20%E4%B8%96",
+            ),
+            (
+                "http://example.com/caf%C3%A9/\u00e9",
+                "http://example.com/caf%C3%A9/%C3%A9",
+            ),
+            ("  http://example.com/a  ", "http://example.com/a"),
+            ("http://ex\u00e4mple.com/\u00e9", "http://ex\u00e4mple.com/%C3%A9"),
+            (
+                "http://example.com/a%2Fb;p=1/[x]?q=a+b&c=100%&d='(~)'",
+                "http://example.com/a%2Fb;p=1/[x]?q=a+b&c=100%&d='(~)'",
+            ),
+        ],
+    )
+    def test_requested_url(self, fetched, url, requested):
+        assert fetch_url(url, format="text") == "ok"
+        assert fetched.urls == [requested]
+
+    def test_redirect_target_is_quoted_and_checked(self, monkeypatch):
+        targets = {
+            "http://public.com/%C3%A9": "/b c",
+            "http://public.com/b%20c": "http://10.0.0.1/\u00e9",
+        }
+        requested = []
+
+        def open_url(req, timeout=None):
+            requested.append(req.full_url)
+            raise _RedirectError(targets[req.full_url], 302)
+
+        def resolve(host, *args):
+            address = "93.184.216.34" if host == "public.com" else host
+            return [(2, 1, 0, "", (address, 0))]
+
+        opener = MagicMock()
+        opener.open.side_effect = open_url
+        monkeypatch.setattr(
+            "swival.fetch.urllib.request.build_opener", lambda *a: opener
+        )
+        monkeypatch.setattr("swival.fetch.socket.getaddrinfo", resolve)
+        result = fetch_url("http://public.com/\u00e9")
+        assert result.startswith("error:")
+        assert "private/internal" in result
+        assert requested == list(targets)
