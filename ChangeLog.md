@@ -5,13 +5,9 @@ All notable user-facing changes to Swival.
 ## Unreleased
 
 - Long tasks with recent Claude models no longer stop with "Invalid `signature` in `thinking` block".
-
   Claude refuses its old thinking once the history has been compacted, so Swival now drops it and keeps going.
-
 - New Claude models, such as `claude-opus-5-6`, now get their real context window with the Anthropic and OpenRouter providers.
-
   Swival assumed 200K tokens instead of 1M, so it compacted the history much too early.
-
 - Secrets are better protected:
   - `/restore` now respects `encrypt_secrets` and `llm_filter`.
   - AWS-style keys at the start of a line in tool calls, and custom tokens with a `-` or `_`, are now encrypted.
