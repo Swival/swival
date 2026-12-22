@@ -22,6 +22,7 @@ All notable user-facing changes to Swival.
 - `/audit` fixes:
   - It must be started from the root of the repository. From a subdirectory, it could review the wrong files.
   - You can commit while it runs, without changing what is being reviewed.
+  - Ctrl+C really stops it, instead of sending the remaining files to the model first. Same thing for `/simplify`.
   - You can use quotes in the REPL, as in `/audit '*.rs' '*.toml'`.
 - `fetch_url` doesn't change JSON, YAML, source code and other plain text any more, and accepts URLs with accents or spaces.
 - `outline` works with files indented with tabs, such as Go code, and respects the output limit.

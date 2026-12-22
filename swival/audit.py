@@ -4483,20 +4483,32 @@ def _run_batch(
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(_wrapped, item): i for i, item in enumerate(items)}
-        for future in as_completed(futures):
-            idx = futures[future]
-            try:
-                results[idx] = future.result()
-            except Exception as e:
-                _debug_log("batch_error", idx=idx, error=str(e))
-                msg = f"batch item {idx} failed: {e}"
-                if ui is not None:
-                    ui.warning(msg)
-                else:
-                    fmt.warning(msg)
-                results[idx] = None
+        collected = set()
+        try:
+            for future in as_completed(futures):
+                idx = futures[future]
+                collected.add(future)
+                try:
+                    results[idx] = future.result()
+                except Exception as e:
+                    _debug_log("batch_error", idx=idx, error=str(e))
+                    msg = f"batch item {idx} failed: {e}"
+                    if ui is not None:
+                        ui.warning(msg)
+                    else:
+                        fmt.warning(msg)
+                    results[idx] = None
+                if on_result is not None:
+                    on_result(idx, items[idx], results[idx])
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            # We already paid for the items that were running, so keep their results.
             if on_result is not None:
-                on_result(idx, items[idx], results[idx])
+                for future, idx in futures.items():
+                    if future in collected or future.cancelled() or future.exception():
+                        continue
+                    on_result(idx, items[idx], future.result())
+            raise
     return results
 
 

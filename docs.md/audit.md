@@ -347,7 +347,9 @@ Final artifacts go to `audit-findings/` in the project root.
 
 ## Interruption and Recovery
 
-The audit is designed to be interrupted and resumed. `Ctrl+C` during any phase stops the audit gracefully. State is always saved before the interrupt is handled, so `/audit --resume` picks up where it left off.
+The audit is designed to be interrupted and resumed. `Ctrl+C` during any phase stops the audit gracefully, after the calls that are already running.
+
+State is always saved before the interrupt is handled, so `/audit --resume` picks up where it left off.
 
 If verification produces partial results (some findings verified, some failed), the audit reports the incomplete state and asks you to resume:
 

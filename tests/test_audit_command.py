@@ -9025,3 +9025,29 @@ class TestRegenPicksFinishedRuns:
         assert [s.phase for s in scripted.states()] == ["done", "triage"]
 
         assert scripted.run("--regen").startswith("Audit complete. 1 finding(s)")
+
+
+class TestBatchInterrupt:
+    def test_queued_items_are_dropped_and_finished_ones_reported(self):
+        import time
+
+        from swival.audit import _run_batch
+
+        started, reported = [], []
+
+        def work(item):
+            started.append(item)
+            if item:
+                time.sleep(0.3)
+            return item * 10
+
+        def on_result(idx, item, result):
+            reported.append((item, result))
+            if item == 0:
+                raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            _run_batch(work, list(range(6)), max_workers=1, on_result=on_result)
+
+        assert started == [0, 1]
+        assert reported == [(0, 0), (1, 10)]

@@ -332,7 +332,8 @@ force_review = [&quot;swival/audit.py&quot;, &quot;swival/edit.py&quot;, &quot;s
 <p>Temporary worktrees for verification and patch generation are created under <code>.swival/audit/&lt;run_id&gt;/verify/</code> and <code>.swival/audit/&lt;run_id&gt;/patch-gen/</code>, and cleaned up automatically.</p>
 <p>Final artifacts go to <code>audit-findings/</code> in the project root.</p>
 <h2 id="interruption-and-recovery">Interruption and Recovery</h2>
-<p>The audit is designed to be interrupted and resumed. <code>Ctrl+C</code> during any phase stops the audit gracefully. State is always saved before the interrupt is handled, so <code>/audit --resume</code> picks up where it left off.</p>
+<p>The audit is designed to be interrupted and resumed. <code>Ctrl+C</code> during any phase stops the audit gracefully, after the calls that are already running.</p>
+<p>State is always saved before the interrupt is handled, so <code>/audit --resume</code> picks up where it left off.</p>
 <p>If verification produces partial results (some findings verified, some failed), the audit reports the incomplete state and asks you to resume:</p>
 <pre><code class="language-text">Audit incomplete: 2 findings not verified after 3 attempts (1 failed). Use /audit --resume to retry.
 </code></pre>
