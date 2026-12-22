@@ -48,6 +48,13 @@ def validate_skill_name(name: str, dir_name: str) -> str | None:
     return None
 
 
+def _join_block(style: str, lines: list[str]) -> str:
+    stripped = [line.strip() for line in lines]
+    if style[0] == "|":
+        return "\n".join(stripped).strip()
+    return " ".join(line for line in stripped if line)
+
+
 def parse_frontmatter(text: str) -> dict | str:
     """Parse YAML frontmatter from SKILL.md content.
 
@@ -112,13 +119,22 @@ def parse_frontmatter(text: str) -> dict | str:
 
         # Block scalars: "|" keeps newlines, ">" folds them.
         if raw_value in ("|", "|-", ">", ">-"):
-            block_lines = []
             i += 1
-            while i < len(fm_lines) and fm_lines[i] and fm_lines[i][0] in (" ", "\t"):
-                block_lines.append(fm_lines[i].strip())
+            start = i
+            while i < len(fm_lines) and (
+                not fm_lines[i].strip() or fm_lines[i][0] in (" ", "\t")
+            ):
                 i += 1
-            joiner = "\n" if raw_value[0] == "|" else " "
-            result[key] = joiner.join(block_lines)
+            block = fm_lines[start:i]
+            value = _join_block(raw_value, block)
+            too_long = (
+                len(strip_markdown_comments(value).strip())
+                > MAX_SKILL_DESCRIPTION_CHARS
+            )
+            if too_long and "" in block:
+                # We skip skills with a long description, but the first paragraph is often short enough.
+                value = _join_block(raw_value, block[: block.index("")]) or value
+            result[key] = value
             continue
 
         # Check for quoted value

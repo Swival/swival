@@ -97,6 +97,19 @@ class TestParseFrontmatter:
         result = parse_frontmatter(text)
         assert result["description"] == "Line one.\nLine two."
 
+    @pytest.mark.parametrize(
+        "style, expected",
+        [("|", "First\nline.\n\nSecond."), (">", "First line. Second.")],
+    )
+    def test_block_with_blank_line(self, style, expected):
+        text = (
+            f"---\nname: |\n  my-skill\n\ndescription: {style}\n"
+            "  First\n  line.\n\n  Second.\n\n---\n\nBody"
+        )
+        result = parse_frontmatter(text)
+        assert result["name"] == "my-skill"
+        assert result["description"] == expected
+
     def test_missing_opening_delimiter(self):
         text = "name: my-skill\ndescription: A skill.\n---\n\nBody"
         result = parse_frontmatter(text)
@@ -1754,6 +1767,15 @@ class TestSkillCommentStripping:
         assert "Visible" in result
         assert "Also visible." in result
         assert "hidden comment" not in result
+
+    @pytest.mark.parametrize("style", ["|", ">"])
+    def test_long_block_description_falls_back_to_first_paragraph(
+        self, tmp_path, style
+    ):
+        block = f"{style}\n  Short\n  summary.\n\n  " + "x" * 1024
+        _make_skill(tmp_path / ".swival" / "skills", "long-desc", block)
+        catalog = discover_skills(str(tmp_path))
+        assert catalog["long-desc"].description.split() == ["Short", "summary."]
 
     def test_skill_description_comments_stripped(self, tmp_path):
         skills_dir = tmp_path / ".swival" / "skills"
