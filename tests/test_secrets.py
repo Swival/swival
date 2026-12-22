@@ -1,6 +1,7 @@
 """Tests for swival.secrets — SecretShield class."""
 
 import copy
+import json
 
 import pytest
 
@@ -490,3 +491,64 @@ class TestEncryptObj:
         s.destroy()
         with pytest.raises(ConfigError):
             s.encrypt_obj(GHP_TOKEN)
+
+
+def _encrypt_args(shield, arguments):
+    call = {
+        "id": "tc_1",
+        "type": "function",
+        "function": {"name": "write_file", "arguments": arguments},
+    }
+    msgs = [{"role": "assistant", "content": None, "tool_calls": [call]}]
+    encrypted = shield.encrypt_messages(msgs)
+    return encrypted[0]["tool_calls"][0]["function"]["arguments"]
+
+
+class TestToolCallArguments:
+    @pytest.mark.parametrize("escape", ["\n", "\t", "\r\n"])
+    def test_secret_after_an_escape(self, shield, escape):
+        args = json.dumps({"content": f"[default]{escape}{AWS_SECRET}{escape}"})
+        encrypted = _encrypt_args(shield, args)
+        assert AWS_SECRET not in encrypted
+        assert json.loads(shield.reverse_known(encrypted)) == json.loads(args)
+
+    def test_restored_secret_is_encrypted_the_same_way_again(self, shield):
+        fake = shield.encrypt_text(AWS_SECRET)
+        from_model = json.dumps({"content": f"[default]\n{fake}\n"})
+        restored = shield.reverse_known(from_model)
+        assert json.loads(restored) == {"content": f"[default]\n{AWS_SECRET}\n"}
+        assert _encrypt_args(shield, restored) == from_model
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            '{"n":1e2,  "path":"caf\u00e9", "s":"\\u00e9\\/\\n"}',
+            '{"a": 1, "a": 2}',
+            "{}",
+            "",
+        ],
+    )
+    def test_arguments_without_secrets_keep_their_bytes(self, shield, args):
+        assert _encrypt_args(shield, args) == args
+
+    def test_only_the_secret_changes(self, shield):
+        args = f'{{"n":1e2,  "s":"caf\u00e9\\n{GHP_TOKEN}"}}'
+        encrypted = _encrypt_args(shield, args)
+        assert GHP_TOKEN not in encrypted
+        assert encrypted == args.replace(GHP_TOKEN, shield.encrypt_text(GHP_TOKEN))
+
+    def test_changed_arguments_can_be_sent_as_utf8(self, shield):
+        args = f'{{"s": "\u00e9 \\ud83d {GHP_TOKEN}"}}'
+        encrypted = _encrypt_args(shield, args)
+        assert GHP_TOKEN not in encrypted
+        encrypted.encode("utf-8")
+
+    def test_secret_used_as_a_key(self, shield):
+        args = json.dumps({"tokens": {GHP_TOKEN: "ci"}})
+        encrypted = _encrypt_args(shield, args)
+        assert GHP_TOKEN not in encrypted
+        assert shield.reverse_known(encrypted) == args
+
+    def test_invalid_json_is_still_scanned(self, shield):
+        encrypted = _encrypt_args(shield, f'{{"content": "{GHP_TOKEN}')
+        assert GHP_TOKEN not in encrypted

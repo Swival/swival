@@ -7,7 +7,9 @@ see real values.
 """
 
 import copy
+import json
 import os
+import re
 import threading
 from contextlib import contextmanager
 from typing import Any
@@ -20,6 +22,9 @@ from fast_cipher.tokens.types import SimpleTokenPattern
 from .report import ConfigError
 
 ENCRYPT_KEY_ENV = "SWIVAL_ENCRYPT_KEY"
+
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def build_token_patterns(extra_patterns: list | None) -> list[SimpleTokenPattern]:
@@ -130,7 +135,29 @@ class SecretShield:
                 continue
             args_str = func.get("arguments")
             if isinstance(args_str, str):
-                func["arguments"] = self._encrypt_and_record(args_str)
+                func["arguments"] = self._encrypt_json(args_str)
+
+    def _encrypt_json(self, text: str) -> str:
+        """Encrypt the secrets in the strings of a JSON document.
+
+        In the raw text, the "n" of a "\\n" would look like the start of the secret that follows it.
+        """
+        try:
+            json.loads(text)
+        except (ValueError, RecursionError):
+            return self._encrypt_and_record(text)
+
+        def encrypt_string(match: re.Match[str]) -> str:
+            literal = match[0]
+            value = json.loads(literal)
+            encrypted = self.encrypt_obj(value)
+            if encrypted == value:
+                return literal
+            # Half an emoji can't be sent as UTF-8, so it must stay escaped.
+            escape = literal.isascii() or _SURROGATE.search(encrypted) is not None
+            return json.dumps(encrypted, ensure_ascii=escape)
+
+        return _JSON_STRING.sub(encrypt_string, text)
 
     def _encrypt_and_record(self, text: str) -> str:
         if not text:
