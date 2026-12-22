@@ -612,6 +612,7 @@ def _dirty_worktree_warning(base_dir: str, scope: AuditScope) -> str | None:
         p
         for p in untracked_raw.split("\0")
         if p
+        and not p.startswith(".swival/")
         and _is_auditable(p)
         and (not scope.focus or any(_match_path_glob(p, g) for g in scope.focus))
     ]

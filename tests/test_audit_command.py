@@ -8946,3 +8946,19 @@ class TestAuditedContent:
 
         assert not reader.is_alive(), "reading the file never finished"
         assert out == {name: "x = 1\n", "a.py": "x = 1\n"}
+
+    def test_own_state_files_do_not_trigger_the_dirty_warning(
+        self, scripted, monkeypatch
+    ):
+        warnings = []
+        monkeypatch.setattr("swival.audit.fmt.warning", warnings.append)
+        scripted.commit("a.py", "x = 1\n")
+
+        scripted.run()
+        scripted.run()
+        assert warnings == []
+
+        (scripted.repo / "new.py").write_text("y = 1\n")
+        scripted.run()
+        assert len(warnings) == 1
+        assert "1 untracked file(s)" in warnings[0]
