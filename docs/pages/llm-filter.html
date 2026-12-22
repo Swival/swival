@@ -131,7 +131,9 @@ result = session.run(&quot;task&quot;)
   &quot;tools&quot;: [...]
 }
 </code></pre>
-<p><code>messages</code> is the exact message list about to be sent. <code>tools</code> is included as read-only context so the filter can make informed decisions. <code>call_kind</code> is <code>"agent"</code> for normal turns and <code>"summary"</code> for internal summarization calls (compaction summaries, proactive checkpoints, continue-file enrichment).
+<p><code>messages</code> is the exact message list about to be sent.</p>
+<p>With some models, assistant messages also have a <code>thinking_blocks</code> or <code>reasoning_content</code> field. If your filter redacts text, check these fields too.</p>
+<p><code>tools</code> is included as read-only context so the filter can make informed decisions. <code>call_kind</code> is <code>"agent"</code> for normal turns and <code>"summary"</code> for internal summarization calls (compaction summaries, proactive checkpoints, continue-file enrichment).
 Requests to a <a href="decision-models.html">decision model</a> use <code>call_kind</code> <code>"decision"</code> and hold the JSON request in a single user message.
 The filter must return exactly one user message with a valid request, or the call is blocked.</p>
 <p>The script writes a JSON object to stdout. Two response shapes are supported:</p>

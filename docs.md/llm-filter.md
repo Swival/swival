@@ -47,7 +47,11 @@ Swival sends a JSON object to the script's stdin:
 }
 ```
 
-`messages` is the exact message list about to be sent. `tools` is included as read-only context so the filter can make informed decisions. `call_kind` is `"agent"` for normal turns and `"summary"` for internal summarization calls (compaction summaries, proactive checkpoints, continue-file enrichment).
+`messages` is the exact message list about to be sent.
+
+With some models, assistant messages also have a `thinking_blocks` or `reasoning_content` field. If your filter redacts text, check these fields too.
+
+`tools` is included as read-only context so the filter can make informed decisions. `call_kind` is `"agent"` for normal turns and `"summary"` for internal summarization calls (compaction summaries, proactive checkpoints, continue-file enrichment).
 Requests to a [decision model](decision-models.md) use `call_kind` `"decision"` and hold the JSON request in a single user message.
 The filter must return exactly one user message with a valid request, or the call is blocked.
 

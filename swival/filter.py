@@ -55,6 +55,10 @@ def _message_to_dict(msg) -> dict:
     name = _msg_name(msg)
     if name is not None:
         d["name"] = name
+    for key in ("thinking_blocks", "reasoning_content"):
+        value = _msg_get(msg, key)
+        if value is not None:
+            d[key] = value
     return d
 
 

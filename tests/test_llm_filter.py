@@ -194,6 +194,68 @@ json.dump({"messages": payload["messages"]}, sys.stdout)
             run_llm_filter("/nonexistent/filter-xyz-123", _msgs(), "m", "generic")
 
 
+class TestReasoning:
+    PASS = """
+payload = json.load(sys.stdin)
+json.dump({"messages": payload["messages"]}, sys.stdout)
+"""
+
+    def _history(self, **fields):
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "ls", "arguments": "{}"},
+        }
+        return [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "tool_calls": [call], **fields},
+            {"role": "tool", "tool_call_id": "c1", "content": "x"},
+        ]
+
+    def test_thinking_blocks_are_kept(self, tmp_path):
+        blocks = [{"type": "thinking", "thinking": "plan", "signature": "SIG"}]
+        script = _make_script(tmp_path, "pass.py", self.PASS)
+        messages = self._history(thinking_blocks=blocks)
+        result = run_llm_filter(script, messages, "m", "anthropic")
+        assert result[1]["thinking_blocks"] == blocks
+
+    def test_reasoning_content_reaches_a_provider_that_needs_it(
+        self, tmp_path, monkeypatch
+    ):
+        import litellm
+
+        from swival import agent
+
+        sent = []
+
+        def completion(**kwargs):
+            sent.extend(kwargs["messages"])
+            message = types.SimpleNamespace(
+                content="done", tool_calls=None, role="assistant"
+            )
+            return types.SimpleNamespace(
+                choices=[types.SimpleNamespace(message=message, finish_reason="stop")],
+                usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+        monkeypatch.setattr(litellm, "completion", completion)
+        agent.call_llm(
+            base_url="https://api.moonshot.ai/v1",
+            model_id="test",
+            messages=self._history(reasoning_content="the plan"),
+            max_output_tokens=100,
+            temperature=0,
+            top_p=None,
+            seed=None,
+            tools=None,
+            verbose=False,
+            provider="generic",
+            api_key="dummy",
+            llm_filter=_make_script(tmp_path, "pass.py", self.PASS),
+        )
+        assert sent[1]["reasoning_content"] == "the plan"
+
+
 class TestNonUtf8Output:
     def test_stdout_blocks_the_request(self, tmp_path):
         script = _make_script(
