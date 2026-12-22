@@ -119,9 +119,9 @@ def tool_title_for(name: str, arguments: Any) -> str:
         if path:
             return f"{name}: {path}"
     if name == "read_multiple_files":
-        paths = arguments.get("file_paths") or []
-        if isinstance(paths, list) and paths:
-            return f"{name}: {len(paths)} file(s)"
+        files = arguments.get("files")
+        if isinstance(files, list) and files:
+            return f"{name}: {len(files)} file(s)"
     if name in ("write_file", "edit_file", "delete_file"):
         path = arguments.get("file_path") or arguments.get("path")
         if path:

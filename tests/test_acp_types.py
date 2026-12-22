@@ -60,6 +60,11 @@ class TestToolTitle:
     def test_read_file(self):
         assert "foo.txt" in tool_title_for("read_file", {"file_path": "foo.txt"})
 
+    def test_read_multiple_files_shows_the_count(self):
+        args = {"files": [{"file_path": "a.py"}, {"file_path": "b.py"}]}
+        title = tool_title_for("read_multiple_files", args)
+        assert title == "read_multiple_files: 2 file(s)"
+
     def test_run_command_string(self):
         title = tool_title_for("run_command", {"command": "ls -la"})
         assert title.startswith("$")
