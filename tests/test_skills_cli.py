@@ -88,6 +88,19 @@ def test_collection_name_from_url():
     assert skills_cli._collection_name_from_url("github.com/o/r/") == "r"
 
 
+@pytest.mark.parametrize("user", ["git", "org-12"])
+def test_ssh_url_with_any_user(user):
+    url = f"{user}@github.com:repo.git"
+    assert skills_cli._normalize_url(url) == url
+    assert skills_cli._collection_name_from_url(url) == "repo"
+
+
+def test_https_url_with_a_user_and_a_port():
+    url = "token@git.example.com:8443/o/r"
+    assert skills_cli._normalize_url(url) == f"https://{url}"
+    assert skills_cli._normalize_url("git@host:1234/r") == "git@host:1234/r"
+
+
 # --- add from URL -----------------------------------------------------------
 
 

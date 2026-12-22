@@ -306,6 +306,10 @@ def _install_candidates(
 # --- URL handling -----------------------------------------------------------
 
 
+# Such as git@host:owner/repo, but not user@host:8443/repo, where 8443 is a port.
+_SSH_URL = re.compile(r"git@|[^/@]+@[^/:]+:(?!\d+/)")
+
+
 def _looks_like_url(s: str) -> bool:
     """Conservatively decide whether an argument is a URL rather than a name."""
     if s.startswith(("http://", "https://", "ssh://", "git://")):
@@ -323,15 +327,15 @@ def _looks_like_url(s: str) -> bool:
 
 
 def _normalize_url(url: str) -> str:
-    if url.startswith(("http://", "https://", "ssh://", "git://")) or url.startswith(
-        "git@"
+    if url.startswith(("http://", "https://", "ssh://", "git://")) or _SSH_URL.match(
+        url
     ):
         return url
     return "https://" + url
 
 
 def _collection_name_from_url(url: str) -> str:
-    if url.startswith("git@"):
+    if _SSH_URL.match(url):
         path = url.partition(":")[2]
     else:
         path = urllib.parse.urlsplit(url).path
