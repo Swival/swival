@@ -131,7 +131,7 @@ def outline(
         return "error: binary file"
 
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         try:
             text = raw.decode("latin-1")
@@ -291,7 +291,8 @@ def _outline_heuristic(source: str, depth: int) -> str:
         stripped = raw_line.lstrip()
         if not stripped or stripped.startswith(("#", "//", "/*", "*", "<!--")):
             continue
-        indent_chars = len(raw_line) - len(stripped)
+        indent = raw_line[: len(raw_line) - len(stripped)]
+        indent_chars = len(indent.expandtabs(4))
         indent_level = indent_chars // 4 or (indent_chars // 2 if indent_chars else 0)
         if indent_level >= depth:
             continue

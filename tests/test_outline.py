@@ -1092,3 +1092,43 @@ def test_at_sign_in_a_comment_inside_a_decorator(tmp_path):
     result = outline(str(p), str(tmp_path))
     assert _outline_line(result, "@decorator") == 3
     assert symbol_spans(src, "a.py")["f"].start == 3
+
+
+_GO_SOURCE = """package main
+
+type Server struct {
+\tname string
+}
+
+func (s *Server) Run() error {
+\tvar buf bytes.Buffer
+\tconst limit = 10
+\ttype local struct{ a int }
+\tif s.name == "" {
+\t\tvar deep int
+\t\ttype deeper struct{}
+\t}
+\treturn nil
+}
+"""
+
+
+def test_tab_indent_nests_like_four_spaces(tmp_path):
+    (tmp_path / "tabs.go").write_text(_GO_SOURCE)
+    (tmp_path / "spaces.go").write_text(_GO_SOURCE.replace("\t", "    "))
+    for depth in (1, 2, 3):
+        tabs = outline("tabs.go", str(tmp_path), depth=depth)
+        assert tabs == outline("spaces.go", str(tmp_path), depth=depth)
+    top_level = outline("tabs.go", str(tmp_path), depth=1)
+    assert [line.split()[0] for line in top_level.splitlines()] == ["1", "3", "7"]
+
+
+def test_bom_does_not_change_the_outline(tmp_path):
+    python = (
+        '@dec\ndef first(\n    a,\n    b,\n):\n    """\n    class of things\n    """\n'
+    )
+    for name, source in (("m.py", python), ("m.go", _GO_SOURCE)):
+        (tmp_path / name).write_text(source, encoding="utf-8")
+        plain = outline(name, str(tmp_path))
+        (tmp_path / name).write_text(source, encoding="utf-8-sig")
+        assert outline(name, str(tmp_path)) == plain
