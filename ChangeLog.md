@@ -16,6 +16,7 @@ All notable user-facing changes to Swival.
 - Commands now run under their own name, even if they are links.
   Before, `cargo` started `rustup`, and the `python` of a virtualenv couldn't find its packages.
 - `trace_dir` works in config files, and `--no-subagents` and `--system-prompt` win over the config.
+- `--serve` and `--acp` use `aws_profile` and `user_agent`.
 
 ## 2.0.0
 

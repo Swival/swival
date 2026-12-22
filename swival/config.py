@@ -1323,6 +1323,8 @@ def args_to_session_kwargs(args, base_dir: str) -> dict:
         "location",
         "web_search",
         "web_search_providers",
+        "aws_profile",
+        "user_agent",
     ]
 
     kwargs: dict = {"base_dir": base_dir}

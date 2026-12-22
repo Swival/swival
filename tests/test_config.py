@@ -13,6 +13,7 @@ from swival.config import (
     ConfigError,
     global_config_dir,
     apply_config_to_args,
+    args_to_session_kwargs,
     config_to_session_kwargs,
     generate_config,
     load_config,
@@ -132,6 +133,11 @@ class TestLoadConfig:
         _write_toml(tmp_path / "swival.toml", "invalid = [\n")
         with pytest.raises(ConfigError, match="invalid TOML"):
             load_config(tmp_path)
+
+    @pytest.mark.parametrize("key", ["aws_profile", "user_agent"])
+    def test_provider_settings_reach_the_session(self, tmp_path, key):
+        args = argparse.Namespace(**{key: "work"})
+        assert args_to_session_kwargs(args, str(tmp_path))[key] == "work"
 
     def test_generate_config_is_valid_toml(self):
         content = generate_config()
