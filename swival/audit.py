@@ -5796,10 +5796,18 @@ def _run_pipeline_body(
 
     # Phase 5: artifacts
     if state.phase == "artifacts":
+        _ensure_artifact_state(state)
+        # --resume and --regen can start here, with empty counters.
+        totals = _audit_totals(state)
+        ui.set_outcome_baseline(
+            verified_severities=[vf.finding.severity for vf in state.verified_findings],
+            discarded=totals["findings_discarded"]
+            + totals["findings_dropped_adjudication"],
+        )
         if state.verified_findings:
             artifact_dir = Path(base_dir) / state.artifact_dir
             artifact_dir.mkdir(parents=True, exist_ok=True)
-            _ensure_artifact_state(state)
+            state.save()
 
             targets = []
             total = len(state.verified_findings)
@@ -5897,7 +5905,10 @@ def _run_pipeline_body(
                     ph5.advance()
 
             if ph5 is not None:
-                ph5.complete(f"{len(targets)} artifact(s) written")
+                n_written = sum(
+                    entry["status"] == "written" for _fi, _vf, _key, entry in targets
+                )
+                ph5.complete(f"{n_written} artifact(s) written")
 
         readme_written = _write_findings_readme(state, base_dir)
 

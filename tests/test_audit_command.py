@@ -9218,3 +9218,27 @@ class TestArtifactFiles:
         (report_prompt,) = one_bug.prompts_for("report")
         assert "# caf\ufffd" in report_prompt
         report_prompt.encode()
+
+    def test_panel_counts(self, one_bug, monkeypatch):
+        from swival.audit_ui import AuditUI, PhaseHandle
+
+        panels, phases = [], []
+        monkeypatch.setattr(
+            AuditUI,
+            "summary",
+            lambda self, **kw: panels.append((self._tally_verified, kw["written"])),
+        )
+        monkeypatch.setattr(
+            PhaseHandle, "complete", lambda self, summary=None: phases.append(summary)
+        )
+        write_fix = one_bug.patch
+        one_bug.patch = lambda tree, prompt: None
+
+        assert one_bug.run().startswith("Audit incomplete")
+        assert phases[-1] == "0 artifact(s) written"
+
+        one_bug.patch = write_fix
+        for arg in ("--resume", "--regen"):
+            assert one_bug.run(arg).startswith("Audit complete. 1 finding(s)")
+            assert phases[-1] == "1 artifact(s) written"
+        assert panels == [(1, 1), (1, 1)]
