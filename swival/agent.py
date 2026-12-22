@@ -14706,6 +14706,13 @@ def _resolve_model_arg(
         if checked is not None:
             return checked
 
+    if provider == "openrouter":
+        # OpenRouter accepts suffixes like ":nitro", but only lists the plain model.
+        base_id, _, variant = arg.partition(":")
+        listed = by_id.get(base_id.lower())
+        if listed is not None and variant:
+            return f"{listed.id}:{variant}", None
+
     available = [e.id for e in catalog.entries]
     raise _ModelResolveError(_format_model_not_found(arg, available))
 

@@ -21,6 +21,7 @@ All notable user-facing changes to Swival.
   `/clear` also forgets the checkpoints of the previous conversation.
 - `trace_dir` works in config files, and `--no-subagents` and `--system-prompt` win over the config.
 - `--serve` and `--acp` use `aws_profile` and `user_agent`.
+- `/model` accepts OpenRouter variants such as `:nitro`.
 - Output that isn't UTF-8 doesn't end the REPL any more after `!!` or a custom command.
 
 ## 2.0.0

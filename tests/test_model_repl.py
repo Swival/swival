@@ -652,6 +652,47 @@ class TestModelDispatch:
         assert "--fav" in text
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize(
+    "provider, arg, expected",
+    [
+        ("openrouter", "z-ai/glm-5:nitro", "z-ai/glm-5:nitro"),
+        ("openrouter", "Z-AI/GLM-5:floor", "z-ai/glm-5:floor"),
+        ("openrouter", "z-ai/glm-5:free", "z-ai/glm-5:free"),
+        ("openrouter", "z-ai/missing:nitro", None),
+        ("openrouter", "z-ai/glm-5:fre", "z-ai/glm-5:free"),
+        ("generic", "z-ai/glm-5:nitro", None),
+    ],
+)
+def test_openrouter_variant_of_a_listed_model(
+    monkeypatch, interactive, provider, arg, expected
+):
+    from swival.agent import _ModelResolveError, _resolve_model_arg
+
+    catalog = Catalog(
+        entries=[ModelEntry(id="z-ai/glm-5"), ModelEntry(id="z-ai/glm-5:free")],
+        source="test",
+    )
+    monkeypatch.setattr(mc, "list_models", lambda *a, **k: catalog)
+
+    def resolve():
+        return _resolve_model_arg(
+            arg,
+            provider=provider,
+            base_url=None,
+            api_key="k",
+            interactive=interactive,
+            current_model=None,
+            aws_profile=None,
+        )
+
+    if expected is None:
+        with pytest.raises(_ModelResolveError):
+            resolve()
+    else:
+        assert resolve()[0] == expected
+
+
 def test_anthropic_prefix_is_stripped_before_catalog_match(monkeypatch):
     from swival.agent import _resolve_model_arg
 
