@@ -11,7 +11,7 @@ from time import monotonic
 
 from .config import ONESHOT_MAX_TURNS
 from .cost import SessionCost
-from .report import AgentError
+from .report import AgentError, ConfigError
 from .thinking import ThinkingState
 from .todo import TodoState
 from .tools import TOOLS, _history_path
@@ -443,11 +443,15 @@ def run_as_reviewer(args, base_dir: str) -> int:
         key_hex = getattr(args, "encrypt_secrets_key", None)
         if not key_hex:
             key_hex = os.environ.get(ENCRYPT_KEY_ENV)
-        secret_shield = SecretShield.from_config(
-            key_hex=key_hex,
-            tweak_str=getattr(args, "encrypt_secrets_tweak", None),
-            extra_patterns=getattr(args, "encrypt_secrets_patterns", None),
-        )
+        try:
+            secret_shield = SecretShield.from_config(
+                key_hex=key_hex,
+                tweak_str=getattr(args, "encrypt_secrets_tweak", None),
+                extra_patterns=getattr(args, "encrypt_secrets_patterns", None),
+            )
+        except ConfigError as e:
+            print(f"reviewer error: {e}", file=sys.stderr)
+            return 2
 
     max_turns = getattr(args, "max_turns", None)
     if max_turns is None:

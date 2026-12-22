@@ -74,6 +74,11 @@ def build_token_patterns(extra_patterns: list | None) -> list[SimpleTokenPattern
             raise ConfigError(
                 f"invalid encrypt_secrets_patterns entry {pat.get('name')!r}: {exc}"
             ) from exc
+        except re.error as exc:
+            raise ConfigError(
+                f"encrypt_secrets_patterns entry {pat.get('name')!r}: "
+                f"body_regex is not a valid regular expression: {exc}"
+            ) from exc
     return patterns
 
 
@@ -100,7 +105,13 @@ class SecretShield:
         if key is None:
             key = os.urandom(32)
 
-        self._encryptor = TokenEncryptor(key, tweak=tweak)
+        try:
+            self._encryptor = TokenEncryptor(key, tweak=tweak)
+        except ValueError as exc:
+            raise ConfigError(
+                "encrypt_secrets_key must be 32, 48 or 64 hex digits "
+                f"(16, 24 or 32 bytes), but this one is {len(key)} bytes long"
+            ) from exc
         self._registry: dict[str, str] = {}  # ciphertext -> plaintext
         self._lock = threading.Lock()
         self._destroyed = False

@@ -579,3 +579,14 @@ def test_separators_in_or_around_a_custom_token(body_regex, body, text):
     encrypted = s.encrypt_text(original)
     assert body not in encrypted
     assert s.reverse_known(encrypted) == original
+
+
+class TestInvalidSettings:
+    def test_key_of_the_wrong_length(self):
+        with pytest.raises(ConfigError, match="encrypt_secrets_key.*64 hex digits"):
+            SecretShield.from_config(key_hex="aabb")
+
+    def test_invalid_body_regex(self):
+        pattern = {"name": "mine", "prefix": "b", "body_regex": "[A-"}
+        with pytest.raises(ConfigError, match="'mine'.*body_regex"):
+            SecretShield.from_config(extra_patterns=[pattern])

@@ -699,6 +699,18 @@ class TestRunAsReviewer:
         captured = capsys.readouterr()
         assert "no task description" in captured.err
 
+    def test_bad_encryption_key_returns_2(self, tmp_path, capsys, monkeypatch):
+        args = _reviewer_args(str(tmp_path))
+        args.encrypt_secrets = True
+        args.encrypt_secrets_key = "aabb"
+        monkeypatch.setenv("SWIVAL_TASK", "Do it")
+        monkeypatch.setattr("sys.stdin", types.SimpleNamespace(read=lambda: "Done."))
+        resolved = ("m", "http://fake", None, None, {"provider": "lmstudio"})
+        with patch("swival.agent.resolve_provider", return_value=resolved):
+            code = run_as_reviewer(args, str(tmp_path))
+        assert code == 2
+        assert "reviewer error: encrypt_secrets_key" in capsys.readouterr().err
+
     def test_objective_overrides_env(self, tmp_path, capsys, monkeypatch):
         """--objective file takes priority over SWIVAL_TASK env var."""
         obj_file = tmp_path / "task.md"
