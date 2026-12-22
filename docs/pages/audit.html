@@ -311,7 +311,9 @@ force_review = [&quot;swival/audit.py&quot;, &quot;swival/edit.py&quot;, &quot;s
 </tbody>
 </table>
 <p>Anchored patterns never match suffixes: <code>src/*.rs</code> does <em>not</em> select <code>crates/foo/src/bar.rs</code>, because the leading <code>src/</code> is rooted at the repository top.</p>
-<p>Multiple patterns can be combined in one run, for example <code>/audit '*.rs' '*.toml'</code>. Quote the pattern when invoking from a shell that would expand it before swival sees it.</p>
+<p>Multiple patterns can be combined in one run, for example <code>/audit '*.rs' '*.toml'</code>.</p>
+<p>In the REPL, you only need quotes for paths with spaces, such as <code>/audit "my dir/"</code>.</p>
+<p>Quote the pattern when invoking from a shell that would expand it before swival sees it.</p>
 <h2 id="state-and-storage">State and Storage</h2>
 <p>Audit state is persisted in <code>.swival/audit/&lt;run_id&gt;/state.json</code>. This includes:</p>
 <ul>

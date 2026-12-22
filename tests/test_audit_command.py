@@ -8962,3 +8962,29 @@ class TestAuditedContent:
         scripted.run()
         assert len(warnings) == 1
         assert "1 untracked file(s)" in warnings[0]
+
+
+class TestAuditArguments:
+    @pytest.mark.parametrize(
+        "arg, expected",
+        [
+            ("'*.rs' '*.toml'", ["*.rs", "*.toml"]),
+            ('"my dir/" --workers 2', ["my dir"]),
+            ("*.rs src/", ["*.rs", "src"]),
+        ],
+    )
+    def test_quotes_are_removed(self, monkeypatch, tmp_path, arg, expected):
+        from swival.audit import run_audit_command
+
+        captured = _capture_run_audit_phases(monkeypatch)
+        run_audit_command(arg, _make_ctx(tmp_path))
+        assert captured["focus"] == expected
+
+    def test_unbalanced_quote_is_an_error(self, monkeypatch, tmp_path):
+        from swival.audit import run_audit_command
+
+        captured = _capture_run_audit_phases(monkeypatch)
+        result = run_audit_command("'*.rs", _make_ctx(tmp_path))
+        assert result.startswith("error:")
+        assert "quote" in result
+        assert captured == {}

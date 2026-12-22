@@ -5003,7 +5003,14 @@ def run_audit_command(cmd_arg: str, ctx: InputContext) -> str:
     finding_selector: str | None = None
     focus: list[str] | None = None
 
-    parts = arg.split()
+    try:
+        parts = shlex.split(arg)
+    except ValueError:
+        return (
+            "error: the /audit arguments have an unclosed quote or end with a "
+            "backslash. Close the quote, or put a backslash before it if it is "
+            "part of a file name."
+        )
     filtered = []
     i = 0
     while i < len(parts):

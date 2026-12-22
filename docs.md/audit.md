@@ -317,7 +317,11 @@ A wildcard pattern with no `/` is treated as recursive, so `*.py` keeps doing th
 
 Anchored patterns never match suffixes: `src/*.rs` does *not* select `crates/foo/src/bar.rs`, because the leading `src/` is rooted at the repository top.
 
-Multiple patterns can be combined in one run, for example `/audit '*.rs' '*.toml'`. Quote the pattern when invoking from a shell that would expand it before swival sees it.
+Multiple patterns can be combined in one run, for example `/audit '*.rs' '*.toml'`.
+
+In the REPL, you only need quotes for paths with spaces, such as `/audit "my dir/"`.
+
+Quote the pattern when invoking from a shell that would expand it before swival sees it.
 
 ## State and Storage
 
