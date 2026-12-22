@@ -280,6 +280,7 @@ id = &quot;review&quot;
 name = &quot;Code Review&quot;
 description = &quot;Analyze code for correctness, security, and style&quot;
 examples = [&quot;Review this pull request&quot;, &quot;Check this function for bugs&quot;]
+tags = [&quot;code&quot;, &quot;security&quot;]
 
 [[serve_skills]]
 id = &quot;explain&quot;
@@ -287,7 +288,8 @@ name = &quot;Code Explanation&quot;
 description = &quot;Explain how a piece of code works&quot;
 examples = [&quot;What does this function do?&quot;]
 </code></pre>
-<p>Each skill requires an <code>id</code> field. The <code>id</code> must be a stable identifier that matches <code>[a-zA-Z0-9_-]+</code> with no double underscores or leading/trailing <code>_-</code> characters. The <code>name</code>, <code>description</code>, and <code>examples</code> fields are optional but recommended for client-side routing.</p>
+<p>Each skill requires an <code>id</code> field. The <code>id</code> must be a stable identifier that matches <code>[a-zA-Z0-9_-]+</code> with no double underscores or leading/trailing <code>_-</code> characters. The <code>name</code>, <code>description</code>, <code>examples</code>, and <code>tags</code> fields are optional but recommended for client-side routing.</p>
+<p>Without any skill, the card advertises a generic <code>ask</code> skill.</p>
 <p>Project-level <code>serve_skills</code> in <code>swival.toml</code> replace global-level skills entirely (no per-skill merging).</p>
 <h3 id="server-library-api">Server Library API</h3>
 <p>You can also create and run the server programmatically:</p>

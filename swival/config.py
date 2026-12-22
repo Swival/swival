@@ -914,7 +914,7 @@ def load_a2a_config(path: Path) -> dict[str, dict]:
 # --- Serve skills validation ---
 
 
-_SERVE_SKILL_KNOWN_KEYS = {"id", "name", "description", "examples"}
+_SERVE_SKILL_KNOWN_KEYS = {"id", "name", "description", "examples", "tags"}
 
 
 def _validate_serve_skills(skills: list, source: str) -> None:
@@ -957,16 +957,17 @@ def _validate_serve_skills(skills: list, source: str) -> None:
                     f"{prefix}.{key}: expected string, got {type(skill[key]).__name__}"
                 )
 
-        if "examples" in skill:
-            if not isinstance(skill["examples"], list):
+        for key in ("examples", "tags"):
+            values = skill.get(key, [])
+            if not isinstance(values, list):
                 raise ConfigError(
-                    f"{prefix}.examples: expected list, got {type(skill['examples']).__name__}"
+                    f"{prefix}.{key}: expected list, got {type(values).__name__}"
                 )
-            for j, ex in enumerate(skill["examples"]):
-                if not isinstance(ex, str):
+            for j, value in enumerate(values):
+                if not isinstance(value, str):
                     raise ConfigError(
-                        f"{prefix}.examples[{j}]: expected string, "
-                        f"got {type(ex).__name__}"
+                        f"{prefix}.{key}[{j}]: expected string, "
+                        f"got {type(value).__name__}"
                     )
 
         # Warn about unknown keys

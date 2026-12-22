@@ -1658,6 +1658,15 @@ class TestServeSkills:
         with pytest.raises(ConfigError, match="missing required key 'id'"):
             _validate_serve_skills([{"name": "Review"}], "test")
 
+    @pytest.mark.parametrize("key", ["examples", "tags"])
+    @pytest.mark.parametrize("value", ["text", [1]])
+    def test_lists_of_strings(self, key, value):
+        from swival.config import _validate_serve_skills
+
+        with pytest.raises(ConfigError, match=key):
+            _validate_serve_skills([{"id": "review", key: value}], "test")
+        _validate_serve_skills([{"id": "review", key: ["ok"]}], "test")
+
     def test_validate_duplicate_id(self):
         from swival.config import _validate_serve_skills
 

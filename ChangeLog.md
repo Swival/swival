@@ -38,6 +38,7 @@ All notable user-facing changes to Swival.
   - Older Swival versions used another message format, so update both sides together.
   - The server requires the `A2A-Version: 1.0` header.
   - It also supports `returnImmediately`, `SubscribeToTask` and pages in `ListTasks`, and a task keeps running if its client disconnects.
+  - `serve_skills` entries accept `tags`.
   - An agent that rejects one request is not disabled any more.
   - The default `--serve` address works from other machines.
 - `/model` accepts OpenRouter variants such as `:nitro`.

@@ -244,6 +244,7 @@ id = "review"
 name = "Code Review"
 description = "Analyze code for correctness, security, and style"
 examples = ["Review this pull request", "Check this function for bugs"]
+tags = ["code", "security"]
 
 [[serve_skills]]
 id = "explain"
@@ -252,7 +253,9 @@ description = "Explain how a piece of code works"
 examples = ["What does this function do?"]
 ```
 
-Each skill requires an `id` field. The `id` must be a stable identifier that matches `[a-zA-Z0-9_-]+` with no double underscores or leading/trailing `_-` characters. The `name`, `description`, and `examples` fields are optional but recommended for client-side routing.
+Each skill requires an `id` field. The `id` must be a stable identifier that matches `[a-zA-Z0-9_-]+` with no double underscores or leading/trailing `_-` characters. The `name`, `description`, `examples`, and `tags` fields are optional but recommended for client-side routing.
+
+Without any skill, the card advertises a generic `ask` skill.
 
 Project-level `serve_skills` in `swival.toml` replace global-level skills entirely (no per-skill merging).
 
