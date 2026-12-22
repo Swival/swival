@@ -3903,8 +3903,11 @@ def _phase5_patch(
                     error="turn budget exhausted",
                 )
 
-            patch_text = _git_bytes(["diff"], str(work_dir), timeout=10).decode(
-                errors="replace"
+            # With some user settings, git diff makes patches that git apply can't read.
+            patch_text = _git_raw(
+                ["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"],
+                str(work_dir),
+                timeout=10,
             )
             if not patch_text:
                 _ui_info(ui, "    patch: no changes produced")
@@ -5843,13 +5846,18 @@ def _run_pipeline_body(
                         ph5.advance()
                     continue
 
+                patch_bytes = patch_result.patch_text.encode("utf-8", "surrogateescape")
                 if ph5 is not None:
                     ph5.set_current(f"report: {vf.finding.title}")
                 if not ui.is_live:
                     fmt.info(f"  [{fi}/{total}] generating report...")
                 try:
                     report_text = _phase5_report(
-                        vf, patch_filename, patch_result.patch_text, state, ctx
+                        vf,
+                        patch_filename,
+                        patch_bytes.decode(errors="replace"),
+                        state,
+                        ctx,
                     )
                 except Exception as e:
                     _mark_artifact_failed(
@@ -5860,8 +5868,10 @@ def _run_pipeline_body(
                     continue
 
                 try:
-                    (artifact_dir / patch_filename).write_text(patch_result.patch_text)
-                    (artifact_dir / report_filename).write_text(report_text)
+                    (artifact_dir / patch_filename).write_bytes(patch_bytes)
+                    (artifact_dir / report_filename).write_text(
+                        report_text, encoding="utf-8", errors="replace"
+                    )
                 except OSError as e:
                     _mark_artifact_failed(
                         entry, state, fi, total, "write_artifact_error", str(e)

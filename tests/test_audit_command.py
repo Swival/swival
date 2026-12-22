@@ -3672,7 +3672,7 @@ class TestVerificationGates:
             agent_mod, "run_agent_loop", lambda messages, tools, **kw: ("done", False)
         )
         monkeypatch.setattr(
-            audit_mod, "_git_bytes", lambda *a, **kw: b"diff --git a/main.c b/main.c\n"
+            audit_mod, "_git_raw", lambda *a, **kw: "diff --git a/main.c b/main.c\n"
         )
         ctx = SimpleNamespace(base_dir=str(tmp_path), tools=[], loop_kwargs={})
         state = self._make_state(tmp_path)
@@ -9137,3 +9137,35 @@ class TestArtifactFiles:
         assert entry["status"] == "failed"
         assert "empty report" in entry["last_error"]
         assert not (one_bug.repo / "audit-findings" / "001-bug-a.md").exists()
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "[diff]\nnoprefix = true\n",
+            "[color]\nui = always\n",
+        ],
+    )
+    def test_patch_ignores_the_users_diff_settings(
+        self, one_bug, monkeypatch, tmp_path, config
+    ):
+        user_config = tmp_path / "gitconfig"
+        user_config.write_text(config)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user_config))
+
+        assert one_bug.run().startswith("Audit complete. 1 finding(s)")
+        applied = one_bug.patch_applies()
+        assert applied.returncode == 0, applied.stderr
+
+    def test_patch_keeps_latin1_context(self, one_bug):
+        source = b"# caf\xe9\nx = input()\neval(x)\n"
+        one_bug.commit("a.py", source)
+        one_bug.patch = lambda tree, prompt: (tree / "a.py").write_bytes(
+            source.replace(b"eval", b"print")
+        )
+
+        assert one_bug.run().startswith("Audit complete. 1 finding(s)")
+        applied = one_bug.patch_applies()
+        assert applied.returncode == 0, applied.stderr
+        (report_prompt,) = one_bug.prompts_for("report")
+        assert "# caf\ufffd" in report_prompt
+        report_prompt.encode()

@@ -24,6 +24,7 @@ All notable user-facing changes to Swival.
   - You can commit while it runs, without changing what is being reviewed.
   - If the model refuses to give the details of a finding, the finding is kept, and `--resume` tries again.
   - Ctrl+C really stops it, instead of sending the remaining files to the model first. Same thing for `/simplify`.
+  - Patches work with any Git diff settings.
   - You can use quotes in the REPL, as in `/audit '*.rs' '*.toml'`.
 - `fetch_url` doesn't change JSON, YAML, source code and other plain text any more, and accepts URLs with accents or spaces.
 - `outline` works with files indented with tabs, such as Go code, and respects the output limit.
