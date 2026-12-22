@@ -16229,6 +16229,10 @@ def execute_input(
                 provider_kwargs["exposure"] = ctx.loop_kwargs[
                     "exposure_meter"
                 ].recorder("summary")
+            # The summary request contains the whole conversation, secrets included.
+            for key in ("secret_shield", "llm_filter"):
+                if ctx.loop_kwargs.get(key) is not None:
+                    provider_kwargs[key] = ctx.loop_kwargs[key]
             msg, err = _repl_snapshot_restore(
                 ctx.messages,
                 ctx.snapshot_state,

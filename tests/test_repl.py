@@ -3481,3 +3481,79 @@ class TestSessionCostDisplay:
         assert ctx.subagent_manager is not broken
         assert loop_kwargs["subagent_manager"] is ctx.subagent_manager
         assert ctx.subagent_holder[0] is ctx.subagent_manager
+
+
+class TestCommandsShareTheSessionSafeguards:
+    TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+
+    def _ctx(self, tmp_path, **loop_kwargs):
+        from swival.input_dispatch import InputContext
+
+        return InputContext(
+            messages=[
+                _sys("system"),
+                _user("read .env"),
+                {"role": "assistant", "content": f"The token is {self.TOKEN}"},
+            ],
+            tools=[],
+            base_dir=str(tmp_path),
+            turn_state={"max_turns": 5, "turns_used": 0},
+            thinking_state=ThinkingState(),
+            todo_state=TodoState(),
+            snapshot_state=SnapshotState(),
+            file_tracker=None,
+            no_history=True,
+            continue_here=False,
+            verbose=False,
+            loop_kwargs={
+                "model_id": "m",
+                "api_base": "http://127.0.0.1:1/v1",
+                "context_length": 100_000,
+                "max_output_tokens": 1000,
+                "top_p": None,
+                "seed": None,
+                "llm_kwargs": {"provider": "generic", "api_key": "k"},
+                **loop_kwargs,
+            },
+        )
+
+    def _execute(self, line, ctx):
+        from swival.agent import execute_input
+        from swival.input_dispatch import parse_input_line
+
+        return execute_input(parse_input_line(line), ctx)
+
+    def _completion(self):
+        message = SimpleNamespace(content="summary", tool_calls=None, role="assistant")
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return patch(
+            "litellm.completion", return_value=SimpleNamespace(choices=[choice])
+        )
+
+    def test_restore_encrypts_secrets(self, tmp_path):
+        from swival.secrets import SecretShield
+
+        ctx = self._ctx(tmp_path, secret_shield=SecretShield(key=bytes(16)))
+        with self._completion() as completion:
+            result = self._execute("/restore", ctx)
+        assert not result.is_error
+        assert completion.call_count == 1
+        sent = str(completion.call_args.kwargs["messages"])
+        assert "The token is ghp_" in sent
+        assert self.TOKEN not in sent
+
+    def test_restore_goes_through_the_llm_filter(self, tmp_path):
+        ctx = self._ctx(tmp_path, llm_filter="my-filter")
+        calls = []
+
+        def fake_filter(script, messages, **kwargs):
+            calls.append((script, kwargs["call_kind"]))
+            return [{"role": "user", "content": "redacted"}]
+
+        with (
+            self._completion() as completion,
+            patch("swival.filter.run_llm_filter", side_effect=fake_filter),
+        ):
+            self._execute("/restore", ctx)
+        assert calls == [("my-filter", "summary")]
+        assert self.TOKEN not in str(completion.call_args.kwargs["messages"])
