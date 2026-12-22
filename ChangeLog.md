@@ -2,7 +2,7 @@
 
 All notable user-facing changes to Swival.
 
-## Unreleased
+## 2.0.1
 
 - Long tasks with recent Claude models no longer stop with "Invalid `signature` in `thinking` block".
   Claude refuses its old thinking once the history has been compacted, so Swival now drops it and keeps going.

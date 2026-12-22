@@ -1,6 +1,6 @@
 [project]
 name = "swival"
-version = "2.0.0"
+version = "2.0.1"
 description = "A small, powerful CLI coding agent for open AI models"
 readme = "README.md"
 license = "MIT"
